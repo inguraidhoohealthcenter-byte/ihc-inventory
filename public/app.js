@@ -2,7 +2,6 @@
 // Plain JavaScript, no build step. Talks to /api/* (Netlify Function).
 import { downloadXLSX } from './xlsx.js';
 import { downloadRosterXlsx, downloadRosterPdf } from './roster-export.js';
-import { registerRM } from './rm.js';
 
 // ---------------------------------------------------------------------------
 // Utilities
@@ -338,15 +337,6 @@ const NAV = [
     ['roster/drivers', '◷', 'Drivers', 'viewer'],
     ['roster/nurses', '◷', 'Nurses', 'viewer'],
     ['roster/doctors', '◷', 'CSO', 'viewer'],
-  ] },
-  { group: 'Roster Manager (new)', items: [
-    ['rm', '◈', 'Overview', 'viewer'],
-    ['rm-week', '▦', 'Weekly roster', 'viewer'],
-    ['rm-requests', '⇄', 'Shift requests', 'viewer'],
-    ['rm-leave', '✈', 'Leave & availability', 'viewer'],
-    ['rm-holidays', '★', 'Holidays & on-call', 'viewer'],
-    ['rm-reports', '▤', 'Roster reports', 'viewer'],
-    ['rm-setup', '⚙', 'Roster setup', 'viewer'],
   ] },
   { group: 'Reports', items: [['reports', '▤', 'Reports', 'viewer']] },
   { group: 'Manage', items: [
@@ -1906,8 +1896,5 @@ PAGES.account = async (view) => {
     });
   };
 };
-
-// Roster Manager (weekly roster system, PRD v1.1) — see rm.js
-registerRM({ html, raw, $, $$, api, GET, POST, PUT, modal, toast, busy, confirmBox, fmtDate, today, addDays, PAGES, S, route, downloadExcel, downloadRosterPdf, downloadRosterXlsx });
 
 render();
