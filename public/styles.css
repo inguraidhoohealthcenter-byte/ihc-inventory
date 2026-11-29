@@ -225,6 +225,7 @@ table.roster td.r-fri.r-leave { background: #fff2cc; }
 table.roster tr.r-extra td { background: #e7e6e6; color: #2e6b2e; }
 table.roster tr.r-extra td.r-off { background: #f8cbad; }
 table.roster tr.r-extra td.r-oncall, table.roster tr.r-extra td.r-xlabel { color: #c0392b; }
+table.roster tr.r-extra.r-ocrow td { color: #c0392b; }
 table.roster td.r-xlabel { font-weight: 700; font-size: .75rem; position: relative; }
 table.roster.editing td.r-in { padding: 0; }
 table.roster.editing td.r-in input { width: 100%; min-width: 58px; border: 0; background: transparent; text-align: center; padding: 6px 2px; font: inherit; color: inherit; border-radius: 0; box-shadow: none; }

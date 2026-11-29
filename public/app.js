@@ -1261,8 +1261,11 @@ function rosterRows(d) {
   const placed = new Set(groups.map((g) => g.designation));
   d.config.extras.filter((x) => !placed.has(x.after || '')).forEach((x) => rows.push({ kind: 'extra', key: x.key, label: x.label }));
   // label spans: an extra row with an empty label joins the one above
+  let block = '';
   rows.forEach((r, i) => {
     if (r.kind !== 'extra') return;
+    block = r.label || (rows[i - 1]?.kind === 'extra' ? block : '');
+    r.oncall = /on\s*-?\s*call/i.test(block);
     if (r.label || i === 0 || rows[i - 1].kind !== 'extra') {
       let n = 1;
       while (rows[i + n]?.kind === 'extra' && !rows[i + n].label) n++;
@@ -1305,14 +1308,14 @@ function rosterSheet(d, edit) {
       <thead><tr><th rowspan="2" class="r-des">Designation</th><th rowspan="2" class="r-name">Name</th>
         ${d.days.map((day) => html`<th class="${dayIndex(day) === 5 ? 'r-fri-h' : ''}">${rosterHeadDate(day)}</th>`)}</tr>
         <tr>${d.days.map((day) => html`<th class="${dayIndex(day) === 5 ? 'r-fri-h' : ''}">${DOW[dayIndex(day)]}</th>`)}</tr></thead>
-      <tbody>${rows.length ? rows.map((r) => html`<tr class="${r.kind === 'extra' ? 'r-extra' : ''}">
+      <tbody>${rows.length ? rows.map((r) => html`<tr class="${r.kind === 'extra' ? 'r-extra' : ''} ${r.oncall ? 'r-ocrow' : ''}">
         ${r.kind === 'staff'
           ? html`${r.groupStart ? html`<td rowspan="${r.groupSize}" class="r-des">${r.designation}</td>` : ''}
                  <td class="r-name">${r.name}${r.inactive ? html` <span class="small muted">(left)</span>` : ''}${edit ? html`<button class="r-fill no-print" data-fill="${r.key}" title="Fill the whole week">⋯</button>` : ''}</td>`
           : r.labelSpan ? html`<td colspan="2" rowspan="${r.labelSpan}" class="r-xlabel">${r.label}${edit ? html`<button class="r-fill no-print" data-fill="${r.key}" title="Fill the whole week">⋯</button>` : ''}</td>` : ''}
         ${edit
-          ? d.days.map((day) => { const v = d.cells[r.key]?.[day] || ''; return html`<td class="r-in ${rosterClass(v)} ${dayIndex(day) === 5 ? 'r-fri' : ''}">${r.kind === 'staff'
-            ? html`<button type="button" class="r-cell" data-k="${r.key}" data-d="${day}" data-des="${r.designation}" aria-label="${r.name} ${day}: ${v || 'empty'}">${v || '\u00a0'}</button>`
+          ? d.days.map((day) => { const v = d.cells[r.key]?.[day] || ''; return html`<td class="r-in ${rosterClass(v)} ${dayIndex(day) === 5 ? 'r-fri' : ''}">${r.kind === 'staff' || r.oncall
+            ? html`<button type="button" class="r-cell" data-k="${r.key}" data-d="${day}" data-des="${r.designation || ''}" ${r.oncall ? raw('data-pick="names"') : ''} aria-label="${r.name || r.label || 'On call'} ${day}: ${v || 'empty'}">${v || '\u00a0'}</button>`
             : html`<input data-k="${r.key}" data-d="${day}" value="${v}" list="rcodes" maxlength="40" autocomplete="off" aria-label="${r.label || 'Row'} ${day}">`}</td>`; })
           : rosterCellsView(d, r)}
       </tr>`) : html`<tr><td colspan="9" class="empty">No staff on this roster yet.${edit ? ' Use “Staff list” to add people.' : ''}</td></tr>`}</tbody>
@@ -1389,6 +1392,12 @@ PAGES.roster = async (view, { id, query }) => {
 
   // ----- editing -----
   const cells = $$('[data-k]', view); // 7 per row, in row order
+  // On-call rows pick a person: the drivers on this roster (or everyone, if it has no drivers). First names, unless two share one.
+  const pool = d.staff.filter((x) => x.active);
+  const drivers = pool.filter((x) => /driver/i.test(x.designation));
+  const people = drivers.length ? drivers : pool;
+  const first = (n) => n.trim().split(/\s+/)[0];
+  const onCallNames = people.map((x) => (people.filter((y) => first(y.name) === first(x.name)).length > 1 ? x.name : first(x.name)));
   const tdClass = (v, day) => `r-in ${rosterClass(v)} ${dayIndex(day) === 5 ? 'r-fri' : ''}`;
   const saveCell = async (el, value) => {
     const td = el.parentElement;
@@ -1413,12 +1422,13 @@ PAGES.roster = async (view, { id, query }) => {
   const moveFrom = (el, step) => { const next = cells[cells.indexOf(el) + step]; if (next) { next.focus(); next.select?.(); } };
   cells.forEach((el) => {
     if (el.tagName === 'BUTTON') {
-      el.onclick = () => openShiftPicker(el, section, (v) => saveCell(el, v));
+      const list = el.dataset.pick === 'names' ? onCallNames : null;
+      el.onclick = () => openShiftPicker(el, section, (v) => saveCell(el, v), '', list);
       el.addEventListener('keydown', (e) => {
         const step = { ArrowDown: 7, ArrowUp: -7, ArrowRight: 1, ArrowLeft: -1 }[e.key];
         if (step) { e.preventDefault(); moveFrom(el, step); return; }
         if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); saveCell(el, ''); return; }
-        if (/^[a-z]$/i.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); openShiftPicker(el, section, (v) => saveCell(el, v), e.key); }
+        if (/^[a-z]$/i.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); openShiftPicker(el, section, (v) => saveCell(el, v), e.key, list); }
       });
       return;
     }
@@ -1464,16 +1474,16 @@ const SHIFT_LISTS = {
 };
 const shiftColor = (code) => SHIFT_COLORS[String(code).toUpperCase().replace(/[^A-Z]/g, '')] || '#e7e6e6';
 let closePicker = null;
-function openShiftPicker(anchor, section, onPick, typed = '') {
+function openShiftPicker(anchor, section, onPick, typed = '', names = null) {
   if (closePicker) closePicker();
   const current = anchor.textContent.trim();
   // ONCALL is only offered for drivers
   const isDriver = /driver/i.test(anchor.dataset.des || '');
-  const codes = (SHIFT_LISTS[section] || SHIFT_LISTS.hca).filter((c) => c !== 'ONCALL' || isDriver);
+  const codes = names || (SHIFT_LISTS[section] || SHIFT_LISTS.hca).filter((c) => c !== 'ONCALL' || isDriver);
   const box = document.createElement('div');
   box.className = 'shift-picker';
   box.setAttribute('role', 'listbox');
-  box.innerHTML = html`<button type="button" class="sp-opt sp-clear" data-v="" title="Clear">–</button>${codes.map((c) => html`<button type="button" class="sp-opt ${c === current ? 'sp-cur' : ''}" data-v="${c}" style="background:${shiftColor(c)}">${c}</button>`)}<button type="button" class="sp-opt sp-other" data-other>Other…</button>`.s;
+  box.innerHTML = html`<button type="button" class="sp-opt sp-clear" data-v="" title="Clear">–</button>${codes.map((c) => html`<button type="button" class="sp-opt ${c === current ? 'sp-cur' : ''}" data-v="${c}" style="background:${names ? '#ddebf7' : shiftColor(c)}">${c}</button>`)}<button type="button" class="sp-opt sp-other" data-other>Other…</button>`.s;
   document.body.appendChild(box);
   const r = anchor.getBoundingClientRect();
   box.style.minWidth = Math.max(r.width, 64) + 'px';
