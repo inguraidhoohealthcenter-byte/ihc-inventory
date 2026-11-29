@@ -1312,7 +1312,7 @@ function rosterSheet(d, edit) {
           : r.labelSpan ? html`<td colspan="2" rowspan="${r.labelSpan}" class="r-xlabel">${r.label}${edit ? html`<button class="r-fill no-print" data-fill="${r.key}" title="Fill the whole week">⋯</button>` : ''}</td>` : ''}
         ${edit
           ? d.days.map((day) => { const v = d.cells[r.key]?.[day] || ''; return html`<td class="r-in ${rosterClass(v)} ${dayIndex(day) === 5 ? 'r-fri' : ''}">${r.kind === 'staff'
-            ? html`<button type="button" class="r-cell" data-k="${r.key}" data-d="${day}" aria-label="${r.name} ${day}: ${v || 'empty'}">${v || '\u00a0'}</button>`
+            ? html`<button type="button" class="r-cell" data-k="${r.key}" data-d="${day}" data-des="${r.designation}" aria-label="${r.name} ${day}: ${v || 'empty'}">${v || '\u00a0'}</button>`
             : html`<input data-k="${r.key}" data-d="${day}" value="${v}" list="rcodes" maxlength="40" autocomplete="off" aria-label="${r.label || 'Row'} ${day}">`}</td>`; })
           : rosterCellsView(d, r)}
       </tr>`) : html`<tr><td colspan="9" class="empty">No staff on this roster yet.${edit ? ' Use “Staff list” to add people.' : ''}</td></tr>`}</tbody>
@@ -1467,7 +1467,9 @@ let closePicker = null;
 function openShiftPicker(anchor, section, onPick, typed = '') {
   if (closePicker) closePicker();
   const current = anchor.textContent.trim();
-  const codes = SHIFT_LISTS[section] || SHIFT_LISTS.hca;
+  // ONCALL is only offered for drivers
+  const isDriver = /driver/i.test(anchor.dataset.des || '');
+  const codes = (SHIFT_LISTS[section] || SHIFT_LISTS.hca).filter((c) => c !== 'ONCALL' || isDriver);
   const box = document.createElement('div');
   box.className = 'shift-picker';
   box.setAttribute('role', 'listbox');
