@@ -126,7 +126,7 @@ async function authUser(req) {
   const m = h.match(/^Bearer\s+(.+)$/i);
   if (!m) return null;
   const row = await q1(
-    `select u.id, u.username, u.full_name, u.designation, u.role, u.must_change_password
+    `select u.id, u.username, u.full_name, u.designation, u.role, u.must_change_password, u.can_edit_roster
        from sessions s join users u on u.id = s.user_id
       where s.token_hash = $1 and s.expires_at > now() and u.active`,
     [sha256(m[1])],
@@ -775,7 +775,7 @@ route('PUT', '/settings', async ({ user, body }) => {
 // ----- Users (admin) -----
 route('GET', '/users', async ({ user }) => {
   need(user, 'admin');
-  return { users: await q(`select id, username, full_name, designation, role, active, last_login_at, created_at, locked_until > now() as locked from users order by full_name`) };
+  return { users: await q(`select id, username, full_name, designation, role, active, can_edit_roster, last_login_at, created_at, locked_until > now() as locked from users order by full_name`) };
 });
 route('POST', '/users', async ({ user, body }) => {
   need(user, 'admin');
@@ -785,8 +785,8 @@ route('POST', '/users', async ({ user, body }) => {
   if (!/^[a-z0-9._-]{3,50}$/.test(username)) fail(400, 'Username: 3+ characters, letters, numbers, dot, dash or underscore');
   try {
     return await q1(
-      `insert into users(username, full_name, designation, role, password_hash, must_change_password) values ($1,$2,$3,$4,$5,true) returning id`,
-      [username, reqStr(body.full_name, 'Full name', 120), str(body.designation, 120), role, await hashPassword(body.password)]);
+      `insert into users(username, full_name, designation, role, password_hash, must_change_password, can_edit_roster) values ($1,$2,$3,$4,$5,true,$6) returning id`,
+      [username, reqStr(body.full_name, 'Full name', 120), str(body.designation, 120), role, await hashPassword(body.password), bool(body.can_edit_roster)]);
   } catch (e) { if (e.code === '23505') fail(409, 'Username already taken'); throw e; }
 });
 route('PUT', '/users/:id', async ({ user, body, params }) => {
@@ -796,8 +796,8 @@ route('PUT', '/users/:id', async ({ user, body, params }) => {
   const active = body.active === undefined ? true : bool(body.active);
   if (id === user.id && (role !== 'admin' || !active)) fail(400, 'You cannot remove your own admin access');
   await tx(async (t) => {
-    await t.q(`update users set full_name=$2, designation=$3, role=$4, active=$5 where id=$1`,
-      [id, reqStr(body.full_name, 'Full name', 120), str(body.designation, 120), role, active]);
+    await t.q(`update users set full_name=$2, designation=$3, role=$4, active=$5, can_edit_roster=$6 where id=$1`,
+      [id, reqStr(body.full_name, 'Full name', 120), str(body.designation, 120), role, active, bool(body.can_edit_roster)]);
     const admins = await t.q1(`select count(*)::int as n from users where role='admin' and active`);
     if (admins.n < 1) fail(400, 'At least one active admin is required');
     if (body.new_password) {
@@ -904,6 +904,188 @@ route('POST', '/assets/:id/log', async ({ user, body, params }) => {
     const next = dateOrNull(body.next_service_date, 'Next service date');
     await q(`update assets set last_service_date = current_date, next_service_date = coalesce($2, next_service_date), updated_at = now() where id = $1`, [id, next]);
   }
+  return { ok: true };
+});
+
+// ----- Duty rosters -----
+const ROSTER_SECTIONS = { hca: 'Health Care Attendants & Drivers', nurses: 'Nurses', doctors: 'Doctors' };
+const SIGS = (a, b, c) => [
+  { label: 'Prepared By', name: a[0], title: a[1] },
+  { label: 'Checked By', name: b[0], title: b[1] },
+  { label: 'Authorised By', name: c[0], title: c[1] },
+];
+const DOCTOR_LEGEND = { title: 'Doctors Duty', lines: ['M - Morning (08:00 - 16:00)', 'E - Evening (16:00 - 00:00)', 'F - Friday (14:00 - 22:00)'] };
+const ROSTER_DEFAULTS = {
+  hca: {
+    title: 'DUTY ROSTER - B',
+    extras: [
+      { key: 'xbr1', label: 'BREAK RELEASE', after: 'Health Care Attendants' },
+      { key: 'xbr2', label: '', after: 'Health Care Attendants' },
+      { key: 'xoc1', label: 'ONCALL  16:00 - 08:00', after: 'Drivers' },
+      { key: 'xoc2', label: 'ONCALL  00:00 - 08:00', after: 'Drivers' },
+    ],
+    legend: [
+      DOCTOR_LEGEND,
+      { title: 'Translator/Receptionist/ASCO / Attendants', lines: ['M - Morning (08:00 - 16:00)', 'E - Evening (16:00 - 00:00)', 'N - Night (00:00 - 08:00)'] },
+      { title: 'Driver', lines: ['M - Morning (08:00 - 16:00)', 'E - Evening (16:00 - 00:00)', 'N - Night (00:00 - 08:00)', 'HOLIDAY ONCALL: 24HRS'] },
+    ],
+    signatures: SIGS(['Yasmeen Abdul Gadir', 'Health Care Administration Officer'], ['Aminath Nasha', 'Principal Health Care Administration Officer'], ['Aminath Nasha', 'Principal Health Care Administration Officer']),
+    note: '',
+  },
+  nurses: {
+    title: 'DUTY ROSTER',
+    extras: [{ key: 'xbr1', label: 'BREAK RELEASE', after: '' }, { key: 'xbr2', label: '', after: '' }],
+    legend: [{ title: 'Nurses Duty', lines: ['M - 08:00 - 16:00', 'E - 16:00 - 00:00', 'N - 00:00 - 08:00'] }],
+    signatures: SIGS(['Aishath Zeena', 'Registered Nurse'], ['Yasmeen Abdul Gadir', 'Health Care Administration Officer'], ['Aminath Nasha', 'Principal Health Care Administration Officer']),
+    note: '',
+  },
+  doctors: {
+    title: 'DOCTORS DUTY ROSTER',
+    extras: [{ key: 'xoc1', label: 'ONCALL', after: '' }],
+    legend: [DOCTOR_LEGEND],
+    signatures: SIGS(['', ''], ['', ''], ['Aminath Nasha', 'Principal Health Care Administration Officer']),
+    note: '',
+  },
+};
+const rosterSection = (s) => (ROSTER_SECTIONS[s] ? s : fail(404, 'Unknown roster'));
+const canEditRoster = (user) => !!user && (user.role === 'admin' || user.can_edit_roster === true);
+const needRosterEditor = (user) => { need(user, 'viewer'); if (!canEditRoster(user)) fail(403, 'You do not have permission to edit duty rosters'); };
+function weekStart(v) {
+  const iso = /^\d{4}-\d{2}-\d{2}$/.test(v || '') ? v : todayMV();
+  const d = new Date(iso + 'T00:00:00Z');
+  if (isNaN(d)) fail(400, 'Invalid week');
+  d.setUTCDate(d.getUTCDate() - d.getUTCDay()); // back to Sunday
+  return d.toISOString().slice(0, 10);
+}
+const addDaysISO = (iso, n) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+async function rosterConfig(section) {
+  const row = await q1(`select config from roster_sections where section = $1`, [section]);
+  return { ...ROSTER_DEFAULTS[section], ...(row?.config || {}) };
+}
+async function checkRowKey(section, key) {
+  if (/^s\d+$/.test(key)) {
+    const s = await q1(`select id from roster_staff where id = $1 and section = $2`, [Number(key.slice(1)), section]);
+    if (!s) fail(400, 'That person is not on this roster');
+  } else if (/^x[a-z0-9]{1,12}$/.test(key)) {
+    if (!(await rosterConfig(section)).extras.some((x) => x.key === key)) fail(400, 'Unknown roster row');
+  } else fail(400, 'Unknown roster row');
+  return key;
+}
+const cellValue = (v) => (v == null ? '' : String(v).replace(/\s+/g, ' ').trim().slice(0, 40));
+
+route('GET', '/roster', async ({ user }) => {
+  need(user, 'viewer');
+  return { sections: ROSTER_SECTIONS, can_edit: canEditRoster(user) };
+});
+route('GET', '/roster/:section', async ({ user, params, url }) => {
+  need(user, 'viewer');
+  const section = rosterSection(params.section);
+  const start = weekStart(url.searchParams.get('week'));
+  const end = addDaysISO(start, 6);
+  const entries = await q(
+    `select row_key, duty_date::text as d, value from roster_entries where section = $1 and duty_date between $2 and $3`, [section, start, end]);
+  const used = new Set(entries.map((e) => e.row_key));
+  const staff = (await q(`select id, designation, name, sort_order, active from roster_staff where section = $1 order by sort_order, id`, [section]))
+    .map((s) => ({ ...s, on_week: s.active || used.has('s' + s.id) }));
+  const cells = {};
+  for (const e of entries) (cells[e.row_key] ||= {})[e.d] = e.value;
+  return {
+    section, name: ROSTER_SECTIONS[section], week_start: start,
+    days: Array.from({ length: 7 }, (_, i) => addDaysISO(start, i)),
+    config: await rosterConfig(section), staff, cells, can_edit: canEditRoster(user),
+  };
+});
+route('PUT', '/roster/:section/cell', async ({ user, params, body }) => {
+  needRosterEditor(user);
+  const section = rosterSection(params.section);
+  const key = await checkRowKey(section, String(body.row_key || ''));
+  const date = dateOrNull(body.date) ?? fail(400, 'Date is required');
+  const value = cellValue(body.value);
+  if (!value) await q(`delete from roster_entries where section=$1 and row_key=$2 and duty_date=$3`, [section, key, date]);
+  else {
+    await q(`insert into roster_entries(section, row_key, duty_date, value, updated_by) values ($1,$2,$3,$4,$5)
+             on conflict (section, row_key, duty_date) do update set value = excluded.value, updated_by = excluded.updated_by, updated_at = now()`,
+    [section, key, date, value, user.id]);
+  }
+  return { ok: true, value };
+});
+route('PUT', '/roster/:section/row', async ({ user, params, body }) => {
+  needRosterEditor(user);
+  const section = rosterSection(params.section);
+  const key = await checkRowKey(section, String(body.row_key || ''));
+  const start = weekStart(body.week);
+  const value = cellValue(body.value);
+  await tx(async (t) => {
+    await t.q(`delete from roster_entries where section=$1 and row_key=$2 and duty_date between $3 and $4`, [section, key, start, addDaysISO(start, 6)]);
+    if (value) {
+      await t.q(`insert into roster_entries(section, row_key, duty_date, value, updated_by)
+                 select $1, $2, d::date, $4, $5 from generate_series($3::date, $3::date + 6, interval '1 day') d`, [section, key, start, value, user.id]);
+    }
+  });
+  return { ok: true };
+});
+route('POST', '/roster/:section/copy', async ({ user, params, body }) => {
+  needRosterEditor(user);
+  const section = rosterSection(params.section);
+  const start = weekStart(body.week);
+  const from = addDaysISO(start, -7);
+  const n = await tx(async (t) => {
+    await t.q(`delete from roster_entries where section=$1 and duty_date between $2 and $3`, [section, start, addDaysISO(start, 6)]);
+    const rows = await t.q(
+      `insert into roster_entries(section, row_key, duty_date, value, updated_by)
+       select e.section, e.row_key, e.duty_date + 7, e.value, $4 from roster_entries e
+        where e.section = $1 and e.duty_date between $2 and $3
+          and (e.row_key not like 's%' or exists (select 1 from roster_staff s where 's' || s.id = e.row_key and s.active))
+       returning 1`, [section, from, addDaysISO(from, 6), user.id]);
+    return rows.length;
+  });
+  return { ok: true, copied: n };
+});
+route('POST', '/roster/:section/clear', async ({ user, params, body }) => {
+  needRosterEditor(user);
+  const section = rosterSection(params.section);
+  const start = weekStart(body.week);
+  await q(`delete from roster_entries where section=$1 and duty_date between $2 and $3`, [section, start, addDaysISO(start, 6)]);
+  return { ok: true };
+});
+function rosterStaffFields(body) {
+  return [reqStr(body.designation, 'Designation', 120), reqStr(body.name, 'Name', 120), intOrNull(body.sort_order) ?? 0];
+}
+route('POST', '/roster/:section/staff', async ({ user, params, body }) => {
+  needRosterEditor(user);
+  const section = rosterSection(params.section);
+  const [designation, name, order] = rosterStaffFields(body);
+  let sort = order;
+  if (body.sort_order === undefined || body.sort_order === '') {
+    const g = await q1(`select max(sort_order) as n from roster_staff where section = $1 and designation = $2`, [section, designation]);
+    sort = g.n != null ? g.n + 1 : (await q1(`select coalesce(max(sort_order), 0) + 10 as n from roster_staff where section = $1`, [section])).n;
+  }
+  return q1(`insert into roster_staff(section, designation, name, sort_order) values ($1,$2,$3,$4) returning id`, [section, designation, name, sort]);
+});
+route('PUT', '/roster-staff/:id', async ({ user, params, body }) => {
+  needRosterEditor(user);
+  const [designation, name, order] = rosterStaffFields(body);
+  const r = await q1(`update roster_staff set designation=$2, name=$3, sort_order=$4, active=$5 where id=$1 returning id`,
+    [intOrNull(params.id), designation, name, order, body.active === undefined ? true : bool(body.active)]);
+  if (!r) fail(404, 'Not found');
+  return { ok: true };
+});
+route('PUT', '/roster/:section/config', async ({ user, params, body }) => {
+  needRosterEditor(user);
+  const section = rosterSection(params.section);
+  const s = (v, max) => (v == null ? '' : String(v).trim().slice(0, max));
+  const extras = (Array.isArray(body.extras) ? body.extras : []).slice(0, 12).map((x, i) => ({
+    key: /^x[a-z0-9]{1,12}$/.test(x?.key || '') ? x.key : 'x' + Date.now().toString(36).slice(-6) + i,
+    label: s(x?.label, 60), after: s(x?.after, 120),
+  }));
+  if (new Set(extras.map((x) => x.key)).size !== extras.length) fail(400, 'Duplicate rows');
+  const legend = (Array.isArray(body.legend) ? body.legend : []).slice(0, 6).map((b) => ({
+    title: s(b?.title, 80), lines: (Array.isArray(b?.lines) ? b.lines : []).map((l) => s(l, 80)).filter(Boolean).slice(0, 10),
+  })).filter((b) => b.title || b.lines.length);
+  const sigs = (Array.isArray(body.signatures) ? body.signatures : []).slice(0, 3).map((g) => ({ label: s(g?.label, 40), name: s(g?.name, 80), title: s(g?.title, 120) }));
+  const config = { title: s(body.title, 120) || ROSTER_DEFAULTS[section].title, extras, legend, signatures: sigs, note: s(body.note, 500) };
+  await q(`insert into roster_sections(section, config, updated_at) values ($1, $2, now())
+           on conflict (section) do update set config = excluded.config, updated_at = now()`, [section, JSON.stringify(config)]);
   return { ok: true };
 });
 
