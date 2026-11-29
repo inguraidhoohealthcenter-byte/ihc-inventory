@@ -1307,19 +1307,53 @@ function shiftTimes(d) {
   }
   return t;
 }
-function dailyCounts(d) {
+// Which rows the Duty Count shows. Saved rows (Roster settings → count_rows) win; otherwise one row per shift used this week.
+function countRowDefs(d) {
+  if (Array.isArray(d.config.count_rows)) return d.config.count_rows;
   const times = shiftTimes(d);
   const codes = new Set();
   for (const s of d.staff) for (const day of d.days) { const v = (d.cells['s' + s.id]?.[day] || '').trim(); if (isWorkShift(v)) codes.add(v); }
   const rank = (v) => { const i = COUNT_ORDER.indexOf(shiftBase(v)); return i >= 0 ? i : 40; };
+  return [...codes].sort((a, b) => rank(a) - rank(b) || a.length - b.length || a.localeCompare(b))
+    .map((c) => ({ code: c, label: times.has(c.toUpperCase()) ? `${c}  (${times.get(c.toUpperCase())})` : c }));
+}
+// A row counts one shift, or several separated by commas ("M, M*").
+const countCodes = (def) => String(def.code || '').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
+function dailyCounts(d) {
   const count = (pred) => d.days.map((day) => d.staff.filter((s) => pred((d.cells['s' + s.id]?.[day] || '').trim())).length);
-  const rows = [...codes].sort((a, b) => rank(a) - rank(b) || a.length - b.length || a.localeCompare(b)).map((c) => ({ label: times.has(c.toUpperCase()) ? `${c}  (${times.get(c.toUpperCase())})` : c, counts: count((v) => v === c) }));
-  if (rows.length) rows.push({ label: 'Total on duty', counts: count(isWorkShift), total: true });
+  const rows = countRowDefs(d).map((def, i) => ({ label: def.label || def.code, counts: count((v) => countCodes(def).includes(v.toUpperCase())), idx: i }));
+  if (rows.length || Array.isArray(d.config.count_rows)) rows.push({ label: 'Total on duty', counts: count(isWorkShift), total: true });
   return rows;
 }
-const countRowsHtml = (d) => { const rows = dailyCounts(d); return rows.map((r, i) => html`<tr class="r-count ${r.total ? 'r-total' : ''}">
-  ${i === 0 ? html`<td rowspan="${rows.length}" class="r-clabel">DUTY COUNT</td>` : ''}<td class="r-ccode">${r.label}</td>
+const countRowsHtml = (d, edit = false) => { const rows = dailyCounts(d); return rows.map((r, i) => html`<tr class="r-count ${r.total ? 'r-total' : ''}">
+  ${i === 0 ? html`<td rowspan="${rows.length}" class="r-clabel">DUTY COUNT${edit ? html`<button class="r-cadd no-print" data-cadd title="Add a row">+ Add row</button>` : ''}</td>` : ''}<td class="r-ccode">${edit && !r.total ? html`<button class="r-cedit" data-crow="${r.idx}" title="Change or delete this row">${r.label} <span class="r-pen no-print">✎</span></button>` : r.label}</td>
   ${r.counts.map((n) => html`<td>${n || ''}</td>`)}</tr>`); };
+
+// Edit / add / delete one Duty Count row. idx = null to add.
+function countRowModal(section, d, idx) {
+  const defs = countRowDefs(d).map((x) => ({ ...x }));
+  const cur = idx == null ? { code: '', label: '' } : defs[idx];
+  const used = new Set(ROSTER_CODES);
+  for (const k in d.cells) for (const v of Object.values(d.cells[k])) if (isWorkShift(v)) used.add(v);
+  const m = modal(idx == null ? 'Add a Duty Count row' : 'Change Duty Count row', html`<form class="form-grid">
+    <div style="grid-column:1/-1"><label>Shift to count *</label><input name="code" list="ccodes" value="${cur.code}" required maxlength="40" placeholder="e.g. M*">
+      <datalist id="ccodes">${[...used].filter(isWorkShift).map((c) => html`<option value="${c}">`)}</datalist>
+      <div class="field-hint">To count several shifts together, separate them with commas, e.g. <strong>M, M*</strong>.</div></div>
+    <div style="grid-column:1/-1"><label>Name shown</label><input name="label" value="${cur.label}" maxlength="80" placeholder="e.g. M* (08:00 – 20:00)">
+      <div class="field-hint">Leave empty to show the shift letters.</div></div>
+  </form>`, { foot: html`${idx != null ? html`<button class="btn" data-a="del" style="margin-right:auto;color:var(--bad)">Delete row</button>` : ''}<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
+  const save = async (next) => { await PUT(`/roster/${section}/config`, { ...d.config, count_rows: next }); m.close(); toast('Duty Count updated', 'ok'); route(); };
+  $('form', m.el).addEventListener('submit', (e) => e.preventDefault());
+  $('[data-a=c]', m.el).onclick = m.close;
+  $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
+    const f = $('form', m.el);
+    if (!f.reportValidity()) return;
+    const row = { code: f.elements.code.value.trim(), label: f.elements.label.value.trim() };
+    if (idx == null) defs.push(row); else defs[idx] = row;
+    await save(defs);
+  });
+  if (idx != null) $('[data-a=del]', m.el).onclick = (e) => busy(e.target, async () => { defs.splice(idx, 1); await save(defs); });
+}
 
 function rosterSheet(d, edit) {
   const rows = rosterRows(d);
@@ -1346,7 +1380,7 @@ function rosterSheet(d, edit) {
             : html`<input data-k="${r.key}" data-d="${day}" value="${v}" list="rcodes" maxlength="40" autocomplete="off" aria-label="${r.label || 'Row'} ${day}">`}</td>`; })
           : rosterCellsView(d, r)}
       </tr>`) : html`<tr><td colspan="9" class="empty">No staff on this roster yet.${edit ? ' Use “Staff list” to add people.' : ''}</td></tr>`}</tbody>
-      <tbody id="dutyCount">${countRowsHtml(d)}</tbody>
+      <tbody id="dutyCount">${countRowsHtml(d, edit)}</tbody>
     </table></div>
     <datalist id="rcodes">${ROSTER_CODES.map((x) => html`<option value="${x}">`)}</datalist>
     ${c.note ? html`<div class="roster-note">${c.note}</div>` : ''}
@@ -1577,7 +1611,7 @@ PAGES.roster = async (view, { id, query }) => {
       <ul>${[...issues.values()].slice(0, 8).map((m) => html`<li>${m}</li>`)}</ul>${issues.size > 8 ? html`<div class="small">…and ${issues.size - 8} more (marked in red).</div>` : ''}</div>`.s : '';
     // keep the daily duty count up to date while editing
     const dc = $('#dutyCount', view);
-    if (dc) dc.innerHTML = html`${countRowsHtml(d)}`.s;
+    if (dc) dc.innerHTML = html`${countRowsHtml(d, editing)}`.s;
   };
   refreshRules();
 
@@ -1661,6 +1695,12 @@ PAGES.roster = async (view, { id, query }) => {
     $('[data-a=c]', m.el).onclick = m.close;
     $('[data-a=clear]', m.el).onclick = (e) => busy(e.target, () => go(''));
     $('[data-a=s]', m.el).onclick = (e) => busy(e.target, () => go($('#fv', m.el).value));
+  });
+  // Duty Count: change / add / delete rows (the numbers stay automatic)
+  $('.roster-sheet', view).addEventListener('click', (e) => {
+    const row = e.target.closest('[data-crow]');
+    if (row) return countRowModal(section, d, Number(row.dataset.crow));
+    if (e.target.closest('[data-cadd]')) countRowModal(section, d, null);
   });
   $('#autoFill', view).onclick = async (e) => {
     if (!(await confirmBox('Auto-fill this week',

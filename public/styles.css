@@ -248,6 +248,11 @@ table.roster.editing button.r-cell:focus-visible { outline: 2px solid var(--bran
 table.roster tr.r-count td { background: #ddebf7; font-weight: 600; }
 table.roster tr.r-count.r-total td { background: #bdd7ee; font-weight: 700; }
 table.roster td.r-clabel { font-weight: 700; font-size: .75rem; letter-spacing: .03em; }
+.r-cadd { display: block; margin: 6px auto 0; border: 1px solid var(--brand); background: #fff; color: var(--brand); border-radius: 6px; font: inherit; font-size: .72rem; font-weight: 600; padding: 3px 8px; cursor: pointer; }
+.r-cadd:hover { background: var(--brand); color: #fff; }
+.r-cedit { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; padding: 0; }
+.r-pen { color: var(--muted); font-size: .75rem; }
+.r-cedit:hover { color: var(--brand); text-decoration: underline; }
 table.roster tbody#dutyCount tr:first-child td { border-top: 2px solid #333; }
 table.roster td.r-bad { box-shadow: inset 0 0 0 2px #d0021b; background-image: linear-gradient(rgba(208,2,27,.12), rgba(208,2,27,.12)); }
 .rule-warn { background: var(--bad-soft); color: #7a1d14; border: 1px solid #f1b7ae; border-radius: var(--radius); padding: 10px 14px; margin-bottom: 14px; font-size: .88rem; }
