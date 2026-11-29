@@ -1,0 +1,1230 @@
+// Inguraidhoo Health Center – Inventory Management (front end)
+// Plain JavaScript, no build step. Talks to /api/* (Netlify Function).
+
+// ---------------------------------------------------------------------------
+// Utilities
+// ---------------------------------------------------------------------------
+const $ = (sel, el = document) => el.querySelector(sel);
+const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
+
+class Raw { constructor(s) { this.s = s; } toString() { return this.s; } }
+const raw = (s) => new Raw(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const val = (v) => (v instanceof Raw ? v.s : Array.isArray(v) ? v.map(val).join('') : v === false || v == null ? '' : esc(v));
+// Tagged template: everything interpolated is HTML-escaped unless it is itself html`` / raw()
+function html(strings, ...values) {
+  let out = '';
+  strings.forEach((s, i) => { out += s + (i < values.length ? val(values[i]) : ''); });
+  return new Raw(out);
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const fmtDate = (d) => {
+  if (!d) return '';
+  const m = String(d).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return d;
+  return `${+m[3]} ${MONTHS[+m[2] - 1]} ${m[1]}`;
+};
+const fmtDateTime = (ts) => {
+  if (!ts) return '';
+  const d = new Date(ts);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
+const fmtNum = (n, dp = 2) => {
+  if (n === null || n === undefined || n === '') return '';
+  const x = Number(n);
+  return x.toLocaleString('en-US', { maximumFractionDigits: dp, minimumFractionDigits: 0 });
+};
+const fmtMoney = (n) => 'MVR ' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Indian/Maldives' }).format(new Date());
+const addDays = (iso, n) => { const d = new Date(iso + 'T00:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+const firstOfMonth = () => today().slice(0, 8) + '01';
+
+const KINDS = { medicine: 'Medicines', consumable: 'Consumables', equipment: 'Equipment', lab: 'Lab supplies', office: 'Office & housekeeping' };
+const ROLE_LABEL = { admin: 'Administrator', storekeeper: 'Store keeper / Pharmacist', staff: 'Staff (nurse / doctor)', viewer: 'Viewer (read only)' };
+const ROLE_RANK = { viewer: 1, staff: 2, storekeeper: 3, admin: 4 };
+const TYPE_LABEL = { receive: 'Received', issue: 'Issued', adjust: 'Adjusted', dispose: 'Disposed', return: 'Returned' };
+const TYPE_BADGE = { receive: 'ok', issue: 'info', adjust: 'warn', dispose: 'bad', return: 'brand' };
+const ASSET_STATUS = { in_use: ['In use', 'ok'], in_store: ['In store', 'info'], under_repair: ['Under repair', 'warn'], out_of_order: ['Out of order', 'bad'], condemned: ['Condemned', ''] };
+const UNITS = ['pcs', 'tab', 'cap', 'bottle', 'vial', 'ampoule', 'box', 'pack', 'tube', 'sachet', 'roll', 'pair', 'kit', 'bag', 'ml', 'litre', 'g', 'kg', 'set', 'ream'];
+const FORMS = ['Tablet', 'Capsule', 'Syrup', 'Suspension', 'Injection', 'Infusion', 'Cream', 'Ointment', 'Gel', 'Eye drops', 'Ear drops', 'Nasal spray', 'Inhaler', 'Suppository', 'Powder', 'Solution', 'Lotion', 'Vaccine'];
+
+const S = { token: null, user: null, settings: {}, meta: null };
+try { S.token = localStorage.getItem('ihc_token'); } catch {}
+const can = (role) => S.user && ROLE_RANK[S.user.role] >= ROLE_RANK[role];
+
+async function api(method, path, body) {
+  const res = await fetch('/api' + path, {
+    method,
+    headers: { 'content-type': 'application/json', ...(S.token ? { authorization: 'Bearer ' + S.token } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let data = {};
+  try { data = await res.json(); } catch {}
+  if (res.status === 401 && path !== '/login' && path !== '/me/password') {
+    setToken(null); S.user = null; render();
+    throw new Error(data.error || 'Please sign in');
+  }
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+const GET = (p) => api('GET', p);
+const POST = (p, b) => api('POST', p, b ?? {});
+const PUT = (p, b) => api('PUT', p, b ?? {});
+
+function setToken(t) {
+  S.token = t;
+  try { t ? localStorage.setItem('ihc_token', t) : localStorage.removeItem('ihc_token'); } catch {}
+}
+
+function toast(msg, type = '') {
+  const el = document.createElement('div');
+  el.className = 'toast ' + type;
+  el.textContent = msg;
+  $('#toast').appendChild(el);
+  setTimeout(() => el.remove(), type === 'error' ? 6000 : 3500);
+}
+
+function formData(form) {
+  const o = {};
+  for (const el of form.elements) {
+    if (!el.name) continue;
+    if (el.type === 'checkbox') o[el.name] = el.checked;
+    else o[el.name] = el.value;
+  }
+  return o;
+}
+
+async function busy(btn, fn) {
+  if (btn) { btn.disabled = true; }
+  try { return await fn(); }
+  catch (e) { toast(e.message, 'error'); }
+  finally { if (btn) btn.disabled = false; }
+}
+
+function downloadCSV(filename, headers, rows) {
+  const cell = (v) => {
+    const s = v === null || v === undefined ? '' : String(v);
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const text = '﻿' + [headers, ...rows].map((r) => r.map(cell).join(',')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+function modal(title, body, { wide = false, foot = null } = {}) {
+  const back = document.createElement('div');
+  back.className = 'modal-back';
+  back.innerHTML = html`<div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">
+      <div class="modal-head"><h2>${title}</h2><button class="x" aria-label="Close">×</button></div>
+      <div class="modal-body">${body}</div>
+      ${foot ? html`<div class="modal-foot">${foot}</div>` : ''}
+    </div>`.s;
+  document.body.appendChild(back);
+  const close = () => { back.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  $('.x', back).onclick = close;
+  back.addEventListener('mousedown', (e) => { if (e.target === back) close(); });
+  setTimeout(() => $('input, select, textarea', back)?.focus(), 30);
+  return { el: back, close };
+}
+
+function confirmBox(title, message, okLabel = 'Confirm') {
+  return new Promise((resolve) => {
+    const m = modal(title, html`<p>${message}</p>`, {
+      foot: html`<button class="btn" data-a="no">Cancel</button><button class="btn primary" data-a="yes">${okLabel}</button>`,
+    });
+    $('[data-a=no]', m.el).onclick = () => { m.close(); resolve(false); };
+    $('[data-a=yes]', m.el).onclick = () => { m.close(); resolve(true); };
+  });
+}
+
+const options = (list, selected, { blank = null, value = 'id', label = 'name' } = {}) => html`${blank !== null ? html`<option value="">${blank}</option>` : ''}${list.map((o) =>
+  html`<option value="${o[value]}" ${String(o[value]) === String(selected ?? '') ? raw('selected') : ''}>${o[label]}</option>`)}`;
+
+function stockBadge(i) {
+  if (i.kind === 'equipment' && !i.reorder_level) return '';
+  if (i.usable_stock <= 0) return html`<span class="badge bad">Out of stock</span>`;
+  if (i.reorder_level > 0 && i.usable_stock <= i.reorder_level) return html`<span class="badge warn">Low</span>`;
+  return html`<span class="badge ok">OK</span>`;
+}
+function expiryBadge(daysLeft) {
+  if (daysLeft === null || daysLeft === undefined) return '';
+  if (daysLeft < 0) return html`<span class="badge bad">Expired ${-daysLeft}d ago</span>`;
+  if (daysLeft <= 30) return html`<span class="badge bad">${daysLeft}d left</span>`;
+  return html`<span class="badge warn">${daysLeft}d left</span>`;
+}
+const daysUntil = (iso) => iso ? Math.round((new Date(iso + 'T00:00:00') - new Date(today() + 'T00:00:00')) / 86400000) : null;
+
+async function loadMeta(force = false) {
+  if (!S.meta || force) S.meta = await GET('/meta');
+  S.settings = S.meta.settings;
+  return S.meta;
+}
+
+// Item search box (combobox). onPick(item) is called with the chosen item.
+let itemCache = null;
+async function getItems(force = false) {
+  if (!itemCache || force) itemCache = (await GET('/items')).items;
+  return itemCache;
+}
+function itemCombo(input, onPick, { placeholder = 'Search item name or code…' } = {}) {
+  input.placeholder = placeholder;
+  input.autocomplete = 'off';
+  const wrap = document.createElement('div');
+  wrap.className = 'combo';
+  input.parentNode.insertBefore(wrap, input);
+  wrap.appendChild(input);
+  let list = null, matches = [], hl = 0;
+  const close = () => { list?.remove(); list = null; };
+  const show = async () => {
+    const items = await getItems();
+    const term = input.value.trim().toLowerCase();
+    matches = items.filter((i) => !term || `${i.code} ${i.name} ${i.strength || ''}`.toLowerCase().includes(term)).slice(0, 40);
+    hl = 0;
+    close();
+    list = document.createElement('div');
+    list.className = 'combo-list';
+    list.innerHTML = matches.length ? matches.map((i, n) => html`<div data-n="${n}" class="${n === 0 ? 'hl' : ''}">
+        <strong>${i.name}</strong> ${i.strength ? html`<span class="muted">${i.strength}</span>` : ''}
+        <div class="meta">${i.code} · ${i.category} · in stock: ${fmtNum(i.usable_stock)} ${i.unit}${i.expired_stock ? html` · <span style="color:var(--bad)">${fmtNum(i.expired_stock)} expired</span>` : ''}</div>
+      </div>`.s).join('') : '<div class="muted">No matching items</div>';
+    wrap.appendChild(list);
+    $$('[data-n]', list).forEach((d) => d.addEventListener('mousedown', (e) => { e.preventDefault(); pick(+d.dataset.n); }));
+  };
+  const pick = (n) => {
+    const it = matches[n];
+    if (!it) return;
+    input.value = `${it.name}${it.strength ? ' ' + it.strength : ''} (${it.code})`;
+    input.dataset.itemId = it.id;
+    close();
+    onPick(it);
+  };
+  input.addEventListener('focus', show);
+  input.addEventListener('input', () => { delete input.dataset.itemId; show(); });
+  input.addEventListener('blur', () => setTimeout(close, 150));
+  input.addEventListener('keydown', (e) => {
+    if (!list) return;
+    const rows = $$('[data-n]', list);
+    if (e.key === 'ArrowDown') { hl = Math.min(hl + 1, rows.length - 1); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { hl = Math.max(hl - 1, 0); e.preventDefault(); }
+    else if (e.key === 'Enter') { e.preventDefault(); pick(hl); return; }
+    else if (e.key === 'Escape') { close(); return; }
+    else return;
+    rows.forEach((r, i) => r.classList.toggle('hl', i === hl));
+    rows[hl]?.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Auth screens
+// ---------------------------------------------------------------------------
+async function renderAuth() {
+  const root = $('#root');
+  let setup = { needed: false };
+  try { setup = await GET('/setup'); } catch (e) {
+    root.innerHTML = html`<div class="auth-wrap"><div class="auth-card"><div class="brand-mark">+</div>
+      <h1>Cannot reach the server</h1><p class="muted">${e.message}</p><button class="btn primary" data-reload>Try again</button></div></div>`.s;
+    return;
+  }
+  const center = setup.center || 'Inguraidhoo Health Center';
+  if (setup.needed) {
+    root.innerHTML = html`<div class="auth-wrap"><div class="auth-card">
+      <div class="brand-mark">+</div>
+      <h1>Welcome — first-time setup</h1>
+      <p class="muted">${center} inventory. Create the first administrator account. You can add other staff afterwards.</p>
+      <form id="f">
+        <div><label>Full name</label><input name="full_name" required></div>
+        <div><label>Designation</label><input name="designation" placeholder="e.g. Medical Officer in charge"></div>
+        <div><label>Username</label><input name="username" required autocomplete="username" pattern="[A-Za-z0-9._\\-]{3,50}"></div>
+        <div><label>Password</label><input name="password" type="password" required minlength="8" autocomplete="new-password"><div class="field-hint">At least 8 characters</div></div>
+        <div><label>Confirm password</label><input name="password2" type="password" required minlength="8" autocomplete="new-password"></div>
+        <div id="err" class="err hidden"></div>
+        <button class="btn primary">Create admin account</button>
+      </form></div></div>`.s;
+    $('#f').onsubmit = async (e) => {
+      e.preventDefault();
+      const d = formData(e.target);
+      const err = $('#err');
+      if (d.password !== d.password2) { err.textContent = 'Passwords do not match'; err.classList.remove('hidden'); return; }
+      try {
+        const r = await POST('/setup', d);
+        setToken(r.token);
+        render();
+      } catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); }
+    };
+    return;
+  }
+  root.innerHTML = html`<div class="auth-wrap"><div class="auth-card">
+    <div class="brand-mark">+</div>
+    <h1>${center}</h1>
+    <p class="muted">Inventory management · Sign in to continue</p>
+    <form id="f">
+      <div><label>Username</label><input name="username" required autocomplete="username" autocapitalize="none"></div>
+      <div><label>Password</label><input name="password" type="password" required autocomplete="current-password"></div>
+      <div id="err" class="err hidden"></div>
+      <button class="btn primary">Sign in</button>
+      <p class="small muted">Forgot your password? Ask the administrator to reset it.</p>
+    </form></div></div>`.s;
+  $('#f').onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = $('button', e.target);
+    btn.disabled = true;
+    try {
+      const r = await POST('/login', formData(e.target));
+      setToken(r.token);
+      render();
+    } catch (ex) { $('#err').textContent = ex.message; $('#err').classList.remove('hidden'); btn.disabled = false; }
+  };
+}
+
+function renderForcePassword() {
+  $('#root').innerHTML = html`<div class="auth-wrap"><div class="auth-card">
+    <div class="brand-mark">+</div>
+    <h1>Set a new password</h1>
+    <p class="muted">Hello ${S.user.full_name}. Your account uses a temporary password. Please choose your own.</p>
+    <form id="f">
+      <div><label>Temporary / current password</label><input name="current_password" type="password" required autocomplete="current-password"></div>
+      <div><label>New password</label><input name="new_password" type="password" required minlength="8" autocomplete="new-password"></div>
+      <div><label>Confirm new password</label><input name="new_password2" type="password" required minlength="8" autocomplete="new-password"></div>
+      <div id="err" class="err hidden"></div>
+      <button class="btn primary">Save password</button>
+      <a href="#" id="lo" class="small">Sign out</a>
+    </form></div></div>`.s;
+  $('#lo').onclick = (e) => { e.preventDefault(); logout(); };
+  $('#f').onsubmit = async (e) => {
+    e.preventDefault();
+    const d = formData(e.target);
+    if (d.new_password !== d.new_password2) { $('#err').textContent = 'Passwords do not match'; $('#err').classList.remove('hidden'); return; }
+    try {
+      await POST('/me/password', d);
+      S.user.must_change_password = false;
+      toast('Password updated', 'ok');
+      render();
+    } catch (ex) { $('#err').textContent = ex.message; $('#err').classList.remove('hidden'); }
+  };
+}
+
+async function logout() {
+  try { await POST('/logout'); } catch {}
+  setToken(null); S.user = null; S.meta = null; itemCache = null;
+  location.hash = '';
+  render();
+}
+
+// ---------------------------------------------------------------------------
+// Shell & router
+// ---------------------------------------------------------------------------
+const NAV = [
+  { group: null, items: [
+    ['dashboard', '▦', 'Dashboard', 'viewer'],
+    ['items', '◫', 'Stock items', 'viewer'],
+    ['receive', '⤓', 'Receive stock', 'storekeeper'],
+    ['issue', '⤒', 'Issue stock', 'staff'],
+    ['movements', '≡', 'Transactions', 'viewer'],
+  ] },
+  { group: 'Equipment', items: [['assets', '⚙', 'Equipment register', 'viewer']] },
+  { group: 'Reports', items: [['reports', '▤', 'Reports', 'viewer']] },
+  { group: 'Manage', items: [
+    ['suppliers', '⌂', 'Suppliers', 'viewer'],
+    ['settings', '⚑', 'Settings & users', 'admin'],
+    ['account', '☺', 'My account', 'viewer'],
+  ] },
+];
+
+function renderShell() {
+  const center = S.settings.center_name || 'Inguraidhoo Health Center';
+  $('#root').innerHTML = html`<div class="app">
+    <aside class="sidebar" id="sb">
+      <div class="brand"><div class="brand-mark">+</div><div><div class="brand-name">${center}</div><div class="brand-sub">Inventory management</div></div></div>
+      <nav class="nav">${NAV.map((g) => html`${g.group ? html`<div class="nav-label">${g.group}</div>` : ''}${g.items.filter((n) => can(n[3])).map((n) =>
+        html`<a href="#/${n[0]}" data-nav="${n[0]}"><span class="ico">${n[1]}</span>${n[2]}${n[0] === 'dashboard' ? raw('<span class="badge bad hidden" id="alertCount"></span>') : ''}</a>`)}`)}</nav>
+      <div class="sidebar-foot"><div class="who">${S.user.full_name}</div><div class="small" style="opacity:.75">${ROLE_LABEL[S.user.role]}</div>
+        <a href="#" id="logout" class="small">Sign out</a></div>
+    </aside>
+    <div class="main">
+      <div class="topbar"><button id="menu" aria-label="Menu">☰</button><strong>${center}</strong></div>
+      <div class="content" id="view"></div>
+    </div>
+  </div>`.s;
+  $('#logout').onclick = (e) => { e.preventDefault(); logout(); };
+  $('#menu').onclick = () => $('#sb').classList.toggle('open');
+}
+
+function parseHash() {
+  const h = location.hash.replace(/^#\/?/, '');
+  const [path, qs] = h.split('?');
+  const parts = path.split('/').filter(Boolean);
+  return { page: parts[0] || 'dashboard', id: parts[1], query: new URLSearchParams(qs || '') };
+}
+
+const PAGES = {};
+async function route() {
+  if (!S.user) return;
+  const { page, id, query } = parseHash();
+  $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === page));
+  $('#sb')?.classList.remove('open');
+  const view = $('#view');
+  if (!view) return;
+  view.innerHTML = '<div class="muted">Loading…</div>';
+  const fn = PAGES[page] || PAGES.dashboard;
+  try {
+    await fn(view, { id, query });
+  } catch (e) {
+    view.innerHTML = html`<div class="panel panel-body"><div class="err">${e.message}</div></div>`.s;
+  }
+  window.scrollTo(0, 0);
+}
+
+async function render() {
+  if (!S.token) return renderAuth();
+  try {
+    const me = await GET('/me');
+    S.user = me.user; S.settings = me.settings;
+  } catch { return renderAuth(); }
+  if (S.user.must_change_password) return renderForcePassword();
+  await loadMeta();
+  renderShell();
+  route();
+  refreshAlertCount();
+}
+async function refreshAlertCount() {
+  try {
+    const d = await GET('/dashboard');
+    const n = d.totals.alerts;
+    const el = $('#alertCount');
+    if (el) { el.textContent = n; el.classList.toggle('hidden', !n); }
+  } catch {}
+}
+window.addEventListener('hashchange', route);
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-print]')) window.print();
+  if (e.target.closest('[data-reload]')) location.reload();
+});
+document.addEventListener('submit', (e) => { if (e.target.classList.contains('filters')) e.preventDefault(); });
+
+function printHeader(title, sub = '') {
+  return html`<div class="print-head"><div style="font-size:14pt;font-weight:700">${S.settings.center_name}</div>
+    <div>${S.settings.center_address || ''}</div>
+    <div style="margin-top:6px;font-size:12pt;font-weight:700">${title}</div>
+    <div class="small">${sub}${sub ? ' · ' : ''}Printed ${fmtDateTime(new Date())} by ${S.user.full_name}</div></div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard
+// ---------------------------------------------------------------------------
+PAGES.dashboard = async (view) => {
+  const d = await GET('/dashboard');
+  const t = d.totals;
+  const expired = d.expiring.filter((e) => e.days_left < 0);
+  const soon = d.expiring.filter((e) => e.days_left >= 0);
+  view.innerHTML = html`
+    <div class="page-head"><div><h1>Dashboard</h1><div class="muted small">${fmtDate(today())} · ${S.settings.center_name}</div></div>
+      <div class="spacer"></div>
+      <div class="btn-row">${can('storekeeper') ? html`<a class="btn" href="#/receive">⤓ Receive stock</a>` : ''}${can('staff') ? html`<a class="btn primary" href="#/issue">⤒ Issue stock</a>` : ''}</div></div>
+    <div class="kpis">
+      <a class="kpi" href="#/items"><div class="label">Active items</div><div class="value">${fmtNum(t.items)}</div></a>
+      <a class="kpi ${t.out_of_stock ? 'bad' : 'ok'}" href="#/items?status=out"><div class="label">Out of stock</div><div class="value">${t.out_of_stock}</div></a>
+      <a class="kpi ${t.low_stock ? 'warn' : 'ok'}" href="#/items?status=low"><div class="label">At or below reorder level</div><div class="value">${t.low_stock}</div></a>
+      <a class="kpi ${t.expired_batches ? 'bad' : 'ok'}" href="#/reports?tab=expiry"><div class="label">Expired batches in stock</div><div class="value">${t.expired_batches}</div></a>
+      <a class="kpi ${t.expiring_batches ? 'warn' : 'ok'}" href="#/reports?tab=expiry"><div class="label">Expiring in ${d.warn_days} days</div><div class="value">${t.expiring_batches}</div></a>
+      <div class="kpi"><div class="label">Stock value</div><div class="value" style="font-size:1.25rem">${fmtMoney(t.stock_value)}</div></div>
+      <a class="kpi" href="#/movements"><div class="label">This month</div><div class="value" style="font-size:1.1rem">${t.receipts} received · ${t.issues} issued</div></a>
+    </div>
+    <div class="grid grid-2">
+      <div class="panel">
+        <div class="panel-head"><h2>Reorder needed</h2><span class="spacer"></span><a href="#/reports?tab=reorder" class="small">Reorder list →</a></div>
+        ${d.low_stock.length ? html`<div class="table-wrap"><table><thead><tr><th>Item</th><th class="num">In stock</th><th class="num">Reorder at</th><th></th></tr></thead><tbody>
+          ${d.low_stock.map((i) => html`<tr class="clickable" data-href="#/items/${i.id}"><td>${i.name} <span class="muted small">${i.strength || ''}</span><div class="small muted">${i.code}</div></td>
+            <td class="num">${fmtNum(i.usable_stock)} ${i.unit}</td><td class="num">${fmtNum(i.reorder_level)}</td><td>${stockBadge(i)}</td></tr>`)}
+          </tbody></table></div>` : html`<div class="empty">All items are above their reorder level.</div>`}
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Expiry alerts</h2><span class="spacer"></span><a href="#/reports?tab=expiry" class="small">Expiry report →</a></div>
+        ${d.expiring.length ? html`<div class="table-wrap"><table><thead><tr><th>Item</th><th>Batch</th><th>Expiry</th><th class="num">Qty</th></tr></thead><tbody>
+          ${[...expired, ...soon].slice(0, 15).map((e) => html`<tr class="clickable" data-href="#/items/${e.item_id}"><td>${e.name}<div class="small muted">${e.code}</div></td><td>${e.batch_no || '—'}</td>
+            <td class="nowrap">${fmtDate(e.expiry_date)}<br>${expiryBadge(e.days_left)}</td><td class="num">${fmtNum(e.qty)} ${e.unit}</td></tr>`)}
+          </tbody></table></div>` : html`<div class="empty">Nothing expiring in the next ${d.warn_days} days.</div>`}
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Recent activity</h2><span class="spacer"></span><a href="#/movements" class="small">All transactions →</a></div>
+        ${d.recent.length ? html`<div class="table-wrap"><table><tbody>
+          ${d.recent.map((m) => html`<tr><td><span class="badge ${TYPE_BADGE[m.type]}">${TYPE_LABEL[m.type]}</span></td>
+            <td>${m.item}<div class="small muted">${m.department || m.supplier || m.reference || ''}</div></td>
+            <td class="num">${m.qty > 0 ? '+' : ''}${fmtNum(m.qty)} ${m.unit}</td>
+            <td class="small muted">${fmtDateTime(m.created_at)}<br>${m.by_user || ''}</td></tr>`)}
+          </tbody></table></div>` : html`<div class="empty">No transactions yet. Start by adding items and receiving stock.</div>`}
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Equipment</h2><span class="spacer"></span><a href="#/assets" class="small">Equipment register →</a></div>
+        <div class="panel-body">
+          <div class="kpis" style="margin:0">
+            <a class="kpi" href="#/assets"><div class="label">Registered</div><div class="value">${d.assets.total}</div></a>
+            <a class="kpi ${d.assets.needs_attention ? 'warn' : 'ok'}" href="#/assets?status=under_repair"><div class="label">Under repair / out of order</div><div class="value">${d.assets.needs_attention}</div></a>
+            <a class="kpi ${d.assets.service_due ? 'warn' : 'ok'}" href="#/assets?service_due=1"><div class="label">Service due (30 days)</div><div class="value">${d.assets.service_due}</div></a>
+          </div>
+        </div>
+      </div>
+    </div>`.s;
+  $$('[data-href]', view).forEach((tr) => tr.onclick = () => { location.hash = tr.dataset.href; });
+};
+
+// ---------------------------------------------------------------------------
+// Items
+// ---------------------------------------------------------------------------
+PAGES.items = async (view, { id, query }) => {
+  if (id) return itemDetail(view, id);
+  const st = { kind: query.get('kind') || '', status: query.get('status') || '', q: '', category_id: '', inactive: false };
+  const meta = await loadMeta();
+  view.innerHTML = html`
+    <div class="page-head"><h1>Stock items</h1><div class="spacer"></div>
+      <div class="btn-row"><button class="btn" id="csv">Export CSV</button>${can('storekeeper') ? html`<button class="btn primary" id="add">+ Add item</button>` : ''}</div></div>
+    <div class="panel">
+      <div class="panel-head" style="display:block">
+        <div class="tabs" id="kinds"><button data-k="">All</button>${Object.entries(KINDS).map(([k, l]) => html`<button data-k="${k}">${l}</button>`)}</div>
+        <div class="filters" style="margin-top:12px">
+          <div class="grow"><label>Search</label><input id="q" placeholder="Name, code or strength"></div>
+          <div><label>Category</label><select id="cat"></select></div>
+          <div><label>Status</label><select id="status">
+            <option value="">All</option><option value="low">Low / reorder</option><option value="out">Out of stock</option><option value="expiring">Expired or expiring</option></select></div>
+          <div><label class="check" style="margin-top:22px"><input type="checkbox" id="inactive"> Show inactive</label></div>
+        </div>
+      </div>
+      <div class="table-wrap" id="tbl"><div class="empty">Loading…</div></div>
+    </div>`.s;
+  const catSel = $('#cat');
+  const fillCats = () => { catSel.innerHTML = options(meta.categories.filter((c) => !st.kind || c.kind === st.kind), st.category_id, { blank: 'All categories' }).s; };
+  fillCats();
+  $('#status').value = st.status;
+  let rows = [];
+  const load = async () => {
+    const p = new URLSearchParams();
+    if (st.kind) p.set('kind', st.kind);
+    if (st.status) p.set('status', st.status);
+    if (st.q) p.set('q', st.q);
+    if (st.category_id) p.set('category_id', st.category_id);
+    if (st.inactive) p.set('active', 'all');
+    rows = (await GET('/items?' + p)).items;
+    $('#tbl').innerHTML = (rows.length ? html`<table><thead><tr><th>Code</th><th>Item</th><th>Category</th><th class="num">In stock</th><th class="num">Reorder at</th><th>Next expiry</th><th>Status</th></tr></thead><tbody>
+      ${rows.map((i) => html`<tr class="clickable" data-id="${i.id}">
+        <td class="nowrap">${i.code}</td>
+        <td><strong>${i.name}</strong> ${i.strength ? html`<span class="muted">${i.strength}</span>` : ''} ${i.dosage_form ? html`<span class="muted small">· ${i.dosage_form}</span>` : ''}${!i.active ? html` <span class="badge">Inactive</span>` : ''}
+          ${i.storage_location ? html`<div class="small muted">📍 ${i.storage_location}</div>` : ''}</td>
+        <td class="small">${i.category}</td>
+        <td class="num"><strong>${fmtNum(i.usable_stock)}</strong> ${i.unit}${i.expired_stock ? html`<div class="small" style="color:var(--bad)">+${fmtNum(i.expired_stock)} expired</div>` : ''}</td>
+        <td class="num">${i.reorder_level ? fmtNum(i.reorder_level) : '—'}</td>
+        <td class="nowrap">${i.next_expiry ? html`${fmtDate(i.next_expiry)}${daysUntil(i.next_expiry) <= Number(S.settings.expiry_warning_days || 90) ? html`<br>${expiryBadge(daysUntil(i.next_expiry))}` : ''}` : html`<span class="muted">—</span>`}</td>
+        <td>${stockBadge(i)}</td></tr>`)}
+      </tbody></table>` : html`<div class="empty">No items found.${can('storekeeper') && !st.q && !st.status ? ' Click “Add item” to create your first stock item.' : ''}</div>`).s;
+    $$('[data-id]', view).forEach((tr) => tr.onclick = () => { location.hash = '#/items/' + tr.dataset.id; });
+  };
+  const setKind = (k) => { st.kind = k; st.category_id = ''; fillCats(); $$('#kinds button').forEach((b) => b.classList.toggle('active', b.dataset.k === k)); load(); };
+  $$('#kinds button').forEach((b) => b.onclick = () => setKind(b.dataset.k));
+  let tmr;
+  $('#q').oninput = (e) => { clearTimeout(tmr); tmr = setTimeout(() => { st.q = e.target.value.trim(); load(); }, 250); };
+  catSel.onchange = (e) => { st.category_id = e.target.value; load(); };
+  $('#status').onchange = (e) => { st.status = e.target.value; load(); };
+  $('#inactive').onchange = (e) => { st.inactive = e.target.checked; load(); };
+  $('#add')?.addEventListener('click', () => itemForm(null, (r) => { location.hash = '#/items/' + r.id; }));
+  $('#csv').onclick = () => downloadCSV(`ihc-stock-items-${today()}.csv`,
+    ['Code', 'Name', 'Strength', 'Form', 'Category', 'Type', 'Unit', 'Usable stock', 'Expired stock', 'Reorder level', 'Next expiry', 'Location', 'Stock value (MVR)'],
+    rows.map((i) => [i.code, i.name, i.strength, i.dosage_form, i.category, KINDS[i.kind], i.unit, i.usable_stock, i.expired_stock, i.reorder_level, i.next_expiry, i.storage_location, i.stock_value.toFixed(2)]));
+  setKind(st.kind);
+};
+
+function itemForm(item, onSaved) {
+  const meta = S.meta;
+  const isNew = !item;
+  const it = item || { unit: 'pcs', reorder_level: 0, track_expiry: true, active: true };
+  const catOpts = html`${Object.entries(KINDS).map(([k, l]) => html`<optgroup label="${l}">${meta.categories.filter((c) => c.kind === k).map((c) =>
+    html`<option value="${c.id}" data-kind="${c.kind}" ${c.id === it.category_id ? raw('selected') : ''}>${c.name}</option>`)}</optgroup>`)}`;
+  const m = modal(isNew ? 'Add stock item' : 'Edit item', html`<form id="itemf" class="form-grid">
+      <div class="full"><label>Item name *</label><input name="name" required value="${it.name || ''}" placeholder="e.g. Paracetamol, Surgical gloves (medium), CBC reagent"></div>
+      <div><label>Category *</label><select name="category_id" required><option value="">Choose…</option>${catOpts}</select></div>
+      <div><label>Item code</label><input name="code" value="${it.code || ''}" ${isNew ? raw('placeholder="Auto (e.g. MED-0001)"') : raw('required')}></div>
+      <div><label>Unit of issue *</label><input name="unit" list="units" required value="${it.unit || 'pcs'}"><datalist id="units">${UNITS.map((u) => html`<option value="${u}">`)}</datalist></div>
+      <div class="med"><label>Dosage form</label><input name="dosage_form" list="forms" value="${it.dosage_form || ''}"><datalist id="forms">${FORMS.map((u) => html`<option value="${u}">`)}</datalist></div>
+      <div class="med"><label>Strength / size</label><input name="strength" value="${it.strength || ''}" placeholder="e.g. 500 mg, 5 ml, 10 cm"></div>
+      <div><label>Reorder level</label><input name="reorder_level" type="number" min="0" step="any" value="${it.reorder_level ?? 0}"><div class="field-hint">Alert when usable stock reaches this</div></div>
+      <div><label>Storage location</label><input name="storage_location" value="${it.storage_location || ''}" placeholder="e.g. Pharmacy shelf B2, Fridge"></div>
+      <div class="full"><label class="check"><input type="checkbox" name="track_expiry" ${it.track_expiry ? raw('checked') : ''}> Track batch numbers &amp; expiry dates</label></div>
+      <div class="full"><label>Notes</label><textarea name="notes">${it.notes || ''}</textarea></div>
+      ${!isNew ? html`<div class="full"><label class="check"><input type="checkbox" name="active" ${it.active ? raw('checked') : ''}> Active (uncheck to hide discontinued items)</label></div>` : ''}
+      ${isNew ? html`<div class="full" style="border-top:1px solid var(--line);padding-top:12px"><h3>Opening stock <span class="muted small">(optional — quantity already on the shelf)</span></h3></div>
+        <div><label>Quantity</label><input name="opening_qty" type="number" min="0" step="any"></div>
+        <div class="exp"><label>Batch no.</label><input name="opening_batch_no"></div>
+        <div class="exp"><label>Expiry date</label><input name="opening_expiry" type="date"></div>
+        <div><label>Unit cost (MVR)</label><input name="opening_unit_cost" type="number" min="0" step="any"></div>` : ''}
+    </form>`, { foot: html`<button class="btn" data-a="cancel">Cancel</button><button class="btn primary" data-a="save">${isNew ? 'Add item' : 'Save changes'}</button>`, wide: true });
+  const f = $('#itemf', m.el);
+  const sync = () => {
+    const opt = f.category_id.selectedOptions[0];
+    const kind = opt?.dataset.kind;
+    $$('.med', f).forEach((el) => el.style.display = !kind || kind === 'medicine' || kind === 'lab' ? '' : 'none');
+    $$('.exp', f).forEach((el) => el.style.display = f.track_expiry.checked ? '' : 'none');
+  };
+  f.category_id.onchange = () => {
+    const kind = f.category_id.selectedOptions[0]?.dataset.kind;
+    if (isNew) f.track_expiry.checked = kind === 'medicine' || kind === 'lab';
+    sync();
+  };
+  f.track_expiry.onchange = sync;
+  sync();
+  $('[data-a=cancel]', m.el).onclick = m.close;
+  $('[data-a=save]', m.el).onclick = (e) => busy(e.target, async () => {
+    if (!f.reportValidity()) return;
+    const d = formData(f);
+    if (isNew && Number(d.opening_qty) > 0 && d.track_expiry && !d.opening_expiry) throw new Error('Enter the expiry date for the opening stock');
+    const r = isNew ? await POST('/items', d) : await PUT('/items/' + item.id, d);
+    itemCache = null;
+    m.close();
+    toast(isNew ? `Item added (${r.code})` : 'Item updated', 'ok');
+    onSaved?.(r.id ? r : { id: item.id });
+  });
+}
+
+async function itemDetail(view, id) {
+  const d = await GET('/items/' + id);
+  const i = d.item;
+  view.innerHTML = html`
+    <div class="page-head"><div><div class="small"><a href="#/items">← Stock items</a></div>
+      <h1>${i.name} ${i.strength ? html`<span class="muted" style="font-weight:400">${i.strength}</span>` : ''}</h1>
+      <div class="muted small">${i.code} · ${i.category} · ${KINDS[i.kind]} ${!i.active ? html`<span class="badge">Inactive</span>` : ''}</div></div>
+      <div class="spacer"></div>
+      <div class="btn-row">
+        ${can('storekeeper') ? html`<a class="btn" href="#/receive?item=${i.id}">⤓ Receive</a>` : ''}
+        ${can('staff') ? html`<a class="btn primary" href="#/issue?item=${i.id}">⤒ Issue</a>` : ''}
+        ${can('storekeeper') ? html`<button class="btn" id="edit">Edit</button>` : ''}
+        ${can('admin') ? html`<button class="btn danger" id="del">Delete</button>` : ''}
+      </div></div>
+    <div class="kpis">
+      <div class="kpi ${i.usable_stock <= 0 ? 'bad' : i.reorder_level && i.usable_stock <= i.reorder_level ? 'warn' : 'ok'}"><div class="label">Usable stock</div><div class="value">${fmtNum(i.usable_stock)} <span class="small muted">${i.unit}</span></div></div>
+      <div class="kpi"><div class="label">Reorder level</div><div class="value">${fmtNum(i.reorder_level)}</div></div>
+      <div class="kpi ${i.expired_stock ? 'bad' : ''}"><div class="label">Expired (to dispose)</div><div class="value">${fmtNum(i.expired_stock)}</div></div>
+      <div class="kpi"><div class="label">Next expiry</div><div class="value" style="font-size:1.15rem">${i.next_expiry ? fmtDate(i.next_expiry) : '—'}</div></div>
+      <div class="kpi"><div class="label">Stock value</div><div class="value" style="font-size:1.15rem">${fmtMoney(i.stock_value)}</div></div>
+    </div>
+    <div class="grid" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr)">
+      <div class="panel"><div class="panel-head"><h2>Batches in stock</h2><span class="muted small">Issued first-expiry-first-out</span></div>
+        ${d.batches.length ? html`<div class="table-wrap"><table><thead><tr><th>Batch</th><th>Expiry</th><th class="num">Qty</th><th class="num">Unit cost</th><th>Supplier</th><th></th></tr></thead><tbody>
+          ${d.batches.map((b) => html`<tr><td>${b.batch_no || html`<span class="muted">—</span>`}</td>
+            <td class="nowrap">${b.expiry_date ? html`${fmtDate(b.expiry_date)} ${b.days_left <= Number(S.settings.expiry_warning_days || 90) ? expiryBadge(b.days_left) : ''}` : html`<span class="muted">No expiry</span>`}</td>
+            <td class="num"><strong>${fmtNum(b.qty)}</strong></td><td class="num">${b.unit_cost != null ? fmtNum(b.unit_cost) : ''}</td>
+            <td class="small">${b.supplier || ''}<div class="muted">${fmtDate(String(b.received_at).slice(0, 10))}</div></td>
+            <td class="nowrap">${can('storekeeper') ? html`<button class="btn small" data-adj="${b.id}">Count</button> <button class="btn small danger" data-disp="${b.id}">Dispose</button>` : ''}
+              ${can('staff') ? html` <button class="btn small" data-ret="${b.id}">Return</button>` : ''}</td></tr>`)}
+          </tbody></table></div>` : html`<div class="empty">No stock on hand.</div>`}
+      </div>
+      <div class="panel"><div class="panel-head"><h2>Details</h2></div><div class="panel-body">
+        <dl class="detail-list">
+          <dt>Unit</dt><dd>${i.unit}</dd>
+          ${i.dosage_form ? html`<dt>Form</dt><dd>${i.dosage_form}</dd>` : ''}
+          <dt>Location</dt><dd>${i.storage_location || '—'}</dd>
+          <dt>Expiry tracking</dt><dd>${i.track_expiry ? 'Yes' : 'No'}</dd>
+          ${i.notes ? html`<dt>Notes</dt><dd style="white-space:pre-wrap">${i.notes}</dd>` : ''}
+        </dl></div></div>
+    </div>
+    <div class="panel" style="margin-top:16px"><div class="panel-head"><h2>Stock card (history)</h2><span class="spacer"></span><button class="btn small" id="csv">Export CSV</button></div>
+      ${movementTable(d.movements, { showItem: false })}</div>`.s;
+  $('#edit')?.addEventListener('click', () => itemForm(i, () => route()));
+  $('#del')?.addEventListener('click', async () => {
+    if (!(await confirmBox('Delete item', `Delete ${i.name}? If it has any transaction history it will be deactivated instead, so records are kept.`, 'Delete'))) return;
+    await busy(null, async () => {
+      const r = await api('DELETE', '/items/' + i.id);
+      itemCache = null;
+      toast(r.deactivated ? 'Item has history, so it was deactivated' : 'Item deleted', 'ok');
+      location.hash = '#/items';
+    });
+  });
+  const batch = (bid) => d.batches.find((b) => String(b.id) === String(bid));
+  $$('[data-adj]', view).forEach((b) => b.onclick = () => batchAction('adjust', i, batch(b.dataset.adj)));
+  $$('[data-disp]', view).forEach((b) => b.onclick = () => batchAction('dispose', i, batch(b.dataset.disp)));
+  $$('[data-ret]', view).forEach((b) => b.onclick = () => batchAction('return', i, batch(b.dataset.ret)));
+  $('#csv').onclick = () => exportMovements(d.movements, `ihc-stock-card-${i.code}-${today()}.csv`);
+}
+
+function batchAction(kind, item, b) {
+  const label = `${item.name} — batch ${b.batch_no || '(none)'}${b.expiry_date ? ', exp ' + fmtDate(b.expiry_date) : ''} — ${fmtNum(b.qty)} ${item.unit} on hand`;
+  const depts = S.meta.departments.filter((x) => x.active);
+  const bodies = {
+    adjust: ['Stock count adjustment', html`<p class="muted">${label}</p><form class="form-grid">
+      <div><label>Counted quantity *</label><input name="counted_qty" type="number" min="0" step="any" required value="${b.qty}"></div>
+      <div><label>Date</label><input name="movement_date" type="date" value="${today()}"></div>
+      <div class="full"><label>Reason *</label><select name="reason" required><option>Physical stock count</option><option>Breakage / damage found</option><option>Data entry correction</option><option>Missing / unaccounted</option><option>Other</option></select></div>
+      <div class="full"><label>Note</label><input name="note"></div></form>`],
+    dispose: ['Dispose / write off', html`<p class="muted">${label}</p><form class="form-grid">
+      <div><label>Quantity to dispose *</label><input name="qty" type="number" min="0" step="any" required value="${b.days_left < 0 ? b.qty : ''}"></div>
+      <div><label>Date</label><input name="movement_date" type="date" value="${today()}"></div>
+      <div class="full"><label>Reason *</label><select name="reason" required><option ${b.days_left < 0 ? raw('selected') : ''}>Expired</option><option>Damaged</option><option>Contaminated / spoiled</option><option>Recalled by supplier / MFDA</option><option>Other</option></select></div>
+      <div><label>Reference</label><input name="reference" placeholder="e.g. disposal form no."></div>
+      <div><label>Note</label><input name="note"></div></form>`],
+    return: ['Return to store', html`<p class="muted">${label}</p><form class="form-grid">
+      <div><label>Quantity returned *</label><input name="qty" type="number" min="0" step="any" required></div>
+      <div><label>Returned from</label><select name="department_id">${options(depts, null, { blank: '—' })}</select></div>
+      <div><label>Date</label><input name="movement_date" type="date" value="${today()}"></div>
+      <div><label>Reason</label><input name="reason" placeholder="e.g. unused"></div></form>`],
+  };
+  const [title, body] = bodies[kind];
+  const m = modal(title, body, { foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
+  $('[data-a=c]', m.el).onclick = m.close;
+  $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
+    const f = $('form', m.el);
+    if (!f.reportValidity()) return;
+    await POST('/stock/' + kind, { ...formData(f), batch_id: b.id });
+    itemCache = null;
+    m.close();
+    toast('Saved', 'ok');
+    route();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Receive & issue
+// ---------------------------------------------------------------------------
+PAGES.receive = async (view, { query }) => {
+  if (!can('storekeeper')) throw new Error('Only store keepers and admins can receive stock');
+  const meta = await loadMeta();
+  await getItems(true);
+  view.innerHTML = html`
+    <div class="page-head"><div><h1>Receive stock</h1><div class="muted small">Goods received from a supplier, MOH / STO, donation or transfer</div></div></div>
+    <div class="panel"><div class="panel-body">
+      <form id="hdr" class="form-grid">
+        <div><label>Date received *</label><input type="date" name="movement_date" value="${today()}" required></div>
+        <div><label>Supplier / source</label><div style="display:flex;gap:6px"><select name="supplier_id" id="sup">${options(meta.suppliers.filter((s) => s.active), null, { blank: '— none —' })}</select><button type="button" class="btn" id="newsup" title="Add supplier">+</button></div></div>
+        <div><label>Invoice / delivery note no.</label><input name="reference"></div>
+        <div><label>Type</label><select name="reason"><option>Purchase</option><option>Supply from MOH / HPA</option><option>Supply from atoll hospital</option><option>Donation</option><option>Transfer in</option><option>Opening stock</option></select></div>
+        <div class="full"><label>Note</label><input name="note"></div>
+      </form></div>
+      <div class="table-wrap"><table class="lines"><thead><tr><th style="min-width:260px">Item</th><th>Batch no.</th><th>Expiry date</th><th class="num">Quantity</th><th class="num">Unit cost (MVR)</th><th class="num">Line total</th><th></th></tr></thead>
+        <tbody id="lines"></tbody>
+        <tfoot><tr><td colspan="5"><button type="button" class="btn small" id="addline">+ Add line</button></td><td class="num" id="total"></td><td></td></tr></tfoot></table></div>
+      <div class="panel-body btn-row" style="justify-content:flex-end;border-top:1px solid var(--line)">
+        <a class="btn" href="#/items">Cancel</a><button class="btn primary" id="save">Save receipt</button></div>
+    </div>`.s;
+  const tbody = $('#lines');
+  const total = () => {
+    let t = 0;
+    $$('tr', tbody).forEach((tr) => {
+      const v = (Number($('[name=qty]', tr).value) || 0) * (Number($('[name=unit_cost]', tr).value) || 0);
+      $('.lt', tr).textContent = v ? fmtNum(v) : '';
+      t += v;
+    });
+    $('#total').textContent = t ? fmtMoney(t) : '';
+  };
+  const addLine = (preset) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td><input name="item"></td><td><input name="batch_no" style="width:110px"></td><td><input type="date" name="expiry_date" style="width:150px"></td>
+      <td><input type="number" name="qty" min="0" step="any" style="width:100px;text-align:right"><div class="small muted unit"></div></td>
+      <td><input type="number" name="unit_cost" min="0" step="any" style="width:100px;text-align:right"></td><td class="num lt"></td>
+      <td><button type="button" class="del" title="Remove">×</button></td>`;
+    tbody.appendChild(tr);
+    const inp = $('[name=item]', tr);
+    const pick = (it) => {
+      $('.unit', tr).textContent = it.unit;
+      $('[name=expiry_date]', tr).required = it.track_expiry;
+      $('[name=batch_no]', tr).placeholder = it.track_expiry ? 'required' : 'optional';
+      $('[name=qty]', tr).focus();
+    };
+    itemCombo(inp, pick);
+    if (preset) {
+      inp.value = `${preset.name}${preset.strength ? ' ' + preset.strength : ''} (${preset.code})`;
+      inp.dataset.itemId = preset.id;
+      pick(preset);
+    }
+    $('.del', tr).onclick = () => { tr.remove(); total(); if (!tbody.children.length) addLine(); };
+    tr.addEventListener('input', total);
+    return tr;
+  };
+  const presetId = query.get('item');
+  const preset = presetId ? itemCache.find((i) => String(i.id) === presetId) : null;
+  addLine(preset);
+  if (!preset) $('[name=item]', tbody).focus();
+  $('#addline').onclick = () => $('[name=item]', addLine()).focus();
+  $('#newsup').onclick = () => supplierForm(null, async (r) => {
+    await loadMeta(true);
+    $('#sup').innerHTML = options(S.meta.suppliers.filter((s) => s.active), r.id, { blank: '— none —' }).s;
+  });
+  $('#save').onclick = (e) => busy(e.target, async () => {
+    const hdr = $('#hdr');
+    if (!hdr.reportValidity()) return;
+    const lines = [];
+    for (const tr of $$('tr', tbody)) {
+      const itemId = $('[name=item]', tr).dataset.itemId;
+      const qty = $('[name=qty]', tr).value;
+      if (!itemId && !qty) continue;
+      if (!itemId) throw new Error('Choose an item from the list on every line');
+      const it = itemCache.find((x) => String(x.id) === itemId);
+      if (!(Number(qty) > 0)) throw new Error(`Enter a quantity for ${it.name}`);
+      if (it.track_expiry && !$('[name=expiry_date]', tr).value) throw new Error(`Enter the expiry date for ${it.name}`);
+      lines.push({ item_id: +itemId, qty, batch_no: $('[name=batch_no]', tr).value, expiry_date: $('[name=expiry_date]', tr).value, unit_cost: $('[name=unit_cost]', tr).value });
+    }
+    if (!lines.length) throw new Error('Add at least one item');
+    await POST('/stock/receive', { ...formData(hdr), lines });
+    itemCache = null;
+    toast(`Received ${lines.length} line${lines.length > 1 ? 's' : ''} into stock`, 'ok');
+    refreshAlertCount();
+    route();
+  });
+};
+
+PAGES.issue = async (view, { query }) => {
+  if (!can('staff')) throw new Error('You do not have permission to issue stock');
+  const meta = await loadMeta();
+  await getItems(true);
+  view.innerHTML = html`
+    <div class="page-head"><div><h1>Issue stock</h1><div class="muted small">Items given out to a department / unit. Oldest expiry is issued first; expired stock is blocked.</div></div></div>
+    <div class="panel"><div class="panel-body">
+      <form id="hdr" class="form-grid">
+        <div><label>Date issued *</label><input type="date" name="movement_date" value="${today()}" required></div>
+        <div><label>Issued to (department / unit) *</label><select name="department_id" required>${options(meta.departments.filter((d) => d.active), null, { blank: 'Choose…' })}</select></div>
+        <div><label>Requisition / reference no.</label><input name="reference"></div>
+        <div><label>Purpose</label><select name="reason"><option>Ward / unit use</option><option>Patient dispensing</option><option>Outreach / island visit</option><option>Emergency use</option><option>Transfer out</option><option>Other</option></select></div>
+        <div class="full"><label>Note</label><input name="note" placeholder="e.g. received by…"></div>
+      </form></div>
+      <div class="table-wrap"><table class="lines"><thead><tr><th style="min-width:260px">Item</th><th class="num">Available</th><th>Batch</th><th class="num">Quantity</th><th></th></tr></thead>
+        <tbody id="lines"></tbody>
+        <tfoot><tr><td colspan="5"><button type="button" class="btn small" id="addline">+ Add line</button></td></tr></tfoot></table></div>
+      <div class="panel-body btn-row" style="justify-content:flex-end;border-top:1px solid var(--line)">
+        <a class="btn" href="#/items">Cancel</a><button class="btn primary" id="save">Save issue</button></div>
+    </div>`.s;
+  const tbody = $('#lines');
+  const addLine = (preset) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td><input name="item"></td><td class="num avail muted">—</td>
+      <td><select name="batch_id" style="min-width:200px"><option value="">Auto (earliest expiry first)</option></select></td>
+      <td><input type="number" name="qty" min="0" step="any" style="width:100px;text-align:right"><div class="small muted unit"></div></td>
+      <td><button type="button" class="del" title="Remove">×</button></td>`;
+    tbody.appendChild(tr);
+    const inp = $('[name=item]', tr);
+    const pick = async (it) => {
+      $('.unit', tr).textContent = it.unit;
+      $('.avail', tr).innerHTML = html`<strong>${fmtNum(it.usable_stock)}</strong> ${it.unit}`.s;
+      const sel = $('[name=batch_id]', tr);
+      sel.innerHTML = '<option value="">Auto (earliest expiry first)</option>';
+      if (it.usable_stock <= 0) { $('.avail', tr).innerHTML = html`<span class="badge bad">Out of stock</span>`.s; return; }
+      $('[name=qty]', tr).focus();
+      const d = await GET('/items/' + it.id);
+      const usable = d.batches.filter((b) => b.days_left === null || b.days_left >= 0);
+      sel.innerHTML += usable.map((b) => html`<option value="${b.id}">${b.batch_no || 'No batch'}${b.expiry_date ? ' · exp ' + fmtDate(b.expiry_date) : ''} · ${fmtNum(b.qty)}</option>`.s).join('');
+    };
+    itemCombo(inp, pick);
+    if (preset) { inp.value = `${preset.name}${preset.strength ? ' ' + preset.strength : ''} (${preset.code})`; inp.dataset.itemId = preset.id; pick(preset); }
+    $('.del', tr).onclick = () => { tr.remove(); if (!tbody.children.length) addLine(); };
+    return tr;
+  };
+  const presetId = query.get('item');
+  const preset = presetId ? itemCache.find((i) => String(i.id) === presetId) : null;
+  addLine(preset);
+  if (!preset) $('[name=item]', tbody).focus();
+  $('#addline').onclick = () => $('[name=item]', addLine()).focus();
+  $('#save').onclick = (e) => busy(e.target, async () => {
+    const hdr = $('#hdr');
+    if (!hdr.reportValidity()) return;
+    const lines = [];
+    for (const tr of $$('tr', tbody)) {
+      const itemId = $('[name=item]', tr).dataset.itemId;
+      const qty = $('[name=qty]', tr).value;
+      if (!itemId && !qty) continue;
+      if (!itemId) throw new Error('Choose an item from the list on every line');
+      const it = itemCache.find((x) => String(x.id) === itemId);
+      if (!(Number(qty) > 0)) throw new Error(`Enter a quantity for ${it.name}`);
+      lines.push({ item_id: +itemId, qty, batch_id: $('[name=batch_id]', tr).value || null });
+    }
+    if (!lines.length) throw new Error('Add at least one item');
+    await POST('/stock/issue', { ...formData(hdr), lines });
+    itemCache = null;
+    toast(`Issued ${lines.length} line${lines.length > 1 ? 's' : ''}`, 'ok');
+    refreshAlertCount();
+    route();
+  });
+};
+
+// ---------------------------------------------------------------------------
+// Transactions ledger
+// ---------------------------------------------------------------------------
+function movementTable(rows, { showItem = true } = {}) {
+  if (!rows.length) return html`<div class="empty">No transactions found.</div>`;
+  return html`<div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th>${showItem ? html`<th>Item</th>` : ''}<th>Batch</th><th class="num">Qty</th><th class="num">Balance</th><th>To / from</th><th>Reference / reason</th><th>By</th></tr></thead><tbody>
+    ${rows.map((m) => html`<tr>
+      <td class="nowrap">${fmtDate(m.movement_date)}</td>
+      <td><span class="badge ${TYPE_BADGE[m.type]}">${TYPE_LABEL[m.type]}</span></td>
+      ${showItem ? html`<td><a href="#/items/${m.item_id}">${m.item}</a><div class="small muted">${m.code}</div></td>` : ''}
+      <td class="small">${m.batch_no || ''}${m.expiry_date ? html`<div class="muted">exp ${fmtDate(m.expiry_date)}</div>` : ''}</td>
+      <td class="num" style="color:${m.qty > 0 ? 'var(--ok)' : 'var(--ink)'}">${m.qty > 0 ? '+' : ''}${fmtNum(m.qty)} ${m.unit || ''}</td>
+      <td class="num muted">${fmtNum(m.balance_after)}</td>
+      <td class="small">${m.department || m.supplier || ''}</td>
+      <td class="small">${m.reference || ''}${m.reason ? html`<div class="muted">${m.reason}</div>` : ''}${m.note ? html`<div class="muted">${m.note}</div>` : ''}</td>
+      <td class="small muted">${m.by_user || ''}<div>${fmtDateTime(m.created_at)}</div></td></tr>`)}
+    </tbody></table></div>`;
+}
+function exportMovements(rows, filename) {
+  downloadCSV(filename, ['Date', 'Type', 'Item code', 'Item', 'Batch', 'Expiry', 'Quantity', 'Unit', 'Balance after', 'Department', 'Supplier', 'Reference', 'Reason', 'Note', 'Entered by', 'Entered at'],
+    rows.map((m) => [m.movement_date, TYPE_LABEL[m.type], m.code, m.item, m.batch_no, m.expiry_date, m.qty, m.unit, m.balance_after, m.department, m.supplier, m.reference, m.reason, m.note, m.by_user, fmtDateTime(m.created_at)]));
+}
+
+PAGES.movements = async (view, { query }) => {
+  const meta = await loadMeta();
+  view.innerHTML = html`
+    <div class="page-head"><h1>Transactions</h1><div class="spacer"></div><div class="btn-row"><button class="btn" id="csv">Export CSV</button><button class="btn" data-print>Print</button></div></div>
+    <div class="panel"><div class="panel-head"><form class="filters" id="flt">
+      <div><label>From</label><input type="date" name="from" value="${query.get('from') || addDays(today(), -30)}"></div>
+      <div><label>To</label><input type="date" name="to" value="${query.get('to') || today()}"></div>
+      <div><label>Type</label><select name="type"><option value="">All</option>${Object.entries(TYPE_LABEL).map(([k, l]) => html`<option value="${k}">${l}</option>`)}</select></div>
+      <div><label>Item type</label><select name="kind"><option value="">All</option>${Object.entries(KINDS).map(([k, l]) => html`<option value="${k}">${l}</option>`)}</select></div>
+      <div><label>Department</label><select name="department_id">${options(meta.departments, null, { blank: 'All' })}</select></div>
+    </form></div><div id="out"></div></div>`.s;
+  let rows = [];
+  const load = async () => {
+    const p = new URLSearchParams(Object.entries(formData($('#flt'))).filter(([, v]) => v));
+    rows = (await GET('/movements?' + p)).movements;
+    const f = formData($('#flt'));
+    $('#out').innerHTML = html`${printHeader('Stock transactions', `${fmtDate(f.from)} – ${fmtDate(f.to)}`)}<div class="panel-body small muted no-print">${rows.length} transaction${rows.length === 1 ? '' : 's'}${rows.length >= 500 ? ' (showing latest 500 — narrow the dates to see more)' : ''}</div>${movementTable(rows)}`.s;
+  };
+  $('#flt').onchange = load;
+  $('#csv').onclick = () => exportMovements(rows, `ihc-transactions-${today()}.csv`);
+  await load();
+};
+
+// ---------------------------------------------------------------------------
+// Equipment / assets
+// ---------------------------------------------------------------------------
+const assetBadge = (s) => { const [l, c] = ASSET_STATUS[s] || [s, '']; return html`<span class="badge ${c}">${l}</span>`; };
+
+PAGES.assets = async (view, { id, query }) => {
+  if (id) return assetDetail(view, id);
+  const meta = await loadMeta();
+  view.innerHTML = html`
+    <div class="page-head"><div><h1>Equipment register</h1><div class="muted small">Medical equipment, devices and furniture with asset tags, location, service and repair history</div></div><div class="spacer"></div>
+      <div class="btn-row"><button class="btn" id="csv">Export CSV</button><button class="btn" data-print>Print</button>${can('storekeeper') ? html`<button class="btn primary" id="add">+ Register equipment</button>` : ''}</div></div>
+    <div class="panel"><div class="panel-head"><form class="filters" id="flt">
+      <div class="grow"><label>Search</label><input name="q" placeholder="Name, tag, serial or model"></div>
+      <div><label>Status</label><select name="status"><option value="">All</option>${Object.entries(ASSET_STATUS).map(([k, [l]]) => html`<option value="${k}" ${query.get('status') === k ? raw('selected') : ''}>${l}</option>`)}</select></div>
+      <div><label>Department</label><select name="department_id">${options(meta.departments, null, { blank: 'All' })}</select></div>
+      <div><label class="check" style="margin-top:22px"><input type="checkbox" name="service_due" ${query.get('service_due') ? raw('checked') : ''}> Service due (30 days)</label></div>
+    </form></div><div id="out"></div></div>`.s;
+  let rows = [];
+  const load = async () => {
+    const f = formData($('#flt'));
+    const p = new URLSearchParams();
+    if (f.q) p.set('q', f.q);
+    if (f.status) p.set('status', f.status);
+    if (f.department_id) p.set('department_id', f.department_id);
+    if (f.service_due) p.set('service_due', '1');
+    rows = (await GET('/assets?' + p)).assets;
+    $('#out').innerHTML = html`${printHeader('Equipment register')}${rows.length ? html`<div class="table-wrap"><table><thead><tr><th>Tag</th><th>Equipment</th><th>Serial no.</th><th>Department / location</th><th>Status</th><th>Next service</th><th>Warranty</th></tr></thead><tbody>
+      ${rows.map((a) => html`<tr class="clickable" data-id="${a.id}"><td class="nowrap">${a.asset_tag}</td>
+        <td><strong>${a.name}</strong><div class="small muted">${[a.manufacturer, a.model].filter(Boolean).join(' ')}</div></td>
+        <td class="small">${a.serial_no || ''}</td><td class="small">${a.department || ''}${a.location ? html`<div class="muted">${a.location}</div>` : ''}</td>
+        <td>${assetBadge(a.status)}</td>
+        <td class="nowrap small">${a.next_service_date ? html`${fmtDate(a.next_service_date)} ${a.service_days_left <= 30 && a.status !== 'condemned' ? html`<br><span class="badge ${a.service_days_left < 0 ? 'bad' : 'warn'}">${a.service_days_left < 0 ? 'Overdue' : 'Due soon'}</span>` : ''}` : '—'}</td>
+        <td class="nowrap small">${a.warranty_until ? fmtDate(a.warranty_until) : '—'}</td></tr>`)}
+      </tbody></table></div>` : html`<div class="empty">No equipment found.${can('storekeeper') ? ' Click “Register equipment” to add BP machines, monitors, beds and other assets.' : ''}</div>`}`.s;
+    $$('[data-id]', view).forEach((tr) => tr.onclick = () => { location.hash = '#/assets/' + tr.dataset.id; });
+  };
+  let tmr;
+  $('#flt').oninput = (e) => { if (e.target.name === 'q') { clearTimeout(tmr); tmr = setTimeout(load, 250); } };
+  $('#flt').onchange = (e) => { if (e.target.name !== 'q') load(); };
+  $('#add')?.addEventListener('click', () => assetForm(null, (r) => { location.hash = '#/assets/' + r.id; }));
+  $('#csv').onclick = () => downloadCSV(`ihc-equipment-${today()}.csv`,
+    ['Asset tag', 'Name', 'Category', 'Manufacturer', 'Model', 'Serial no.', 'Department', 'Location', 'Status', 'Condition', 'Purchase date', 'Purchase cost', 'Supplier', 'Warranty until', 'Last service', 'Next service', 'Notes'],
+    rows.map((a) => [a.asset_tag, a.name, a.category, a.manufacturer, a.model, a.serial_no, a.department, a.location, ASSET_STATUS[a.status]?.[0], a.condition, a.purchase_date, a.purchase_cost, a.supplier, a.warranty_until, a.last_service_date, a.next_service_date, a.notes]));
+  await load();
+};
+
+function assetForm(a, onSaved) {
+  const meta = S.meta;
+  const isNew = !a;
+  a = a || { status: 'in_use' };
+  const m = modal(isNew ? 'Register equipment' : 'Edit equipment', html`<form class="form-grid" id="af">
+    <div class="full"><label>Equipment name *</label><input name="name" required value="${a.name || ''}" placeholder="e.g. Digital BP monitor, Nebulizer, Examination couch"></div>
+    <div><label>Asset tag</label><input name="asset_tag" value="${a.asset_tag || ''}" ${isNew ? raw('placeholder="Auto (IHC-EQ-0001)"') : raw('required')}></div>
+    <div><label>Category</label><select name="category_id">${options(meta.categories.filter((c) => c.kind === 'equipment'), a.category_id, { blank: '—' })}</select></div>
+    <div><label>Manufacturer</label><input name="manufacturer" value="${a.manufacturer || ''}"></div>
+    <div><label>Model</label><input name="model" value="${a.model || ''}"></div>
+    <div><label>Serial no.</label><input name="serial_no" value="${a.serial_no || ''}"></div>
+    <div><label>Department</label><select name="department_id">${options(meta.departments, a.department_id, { blank: '—' })}</select></div>
+    <div><label>Room / location</label><input name="location" value="${a.location || ''}"></div>
+    <div><label>Status</label><select name="status">${Object.entries(ASSET_STATUS).map(([k, [l]]) => html`<option value="${k}" ${a.status === k ? raw('selected') : ''}>${l}</option>`)}</select></div>
+    <div><label>Condition</label><select name="condition">${['', 'New', 'Good', 'Fair', 'Poor'].map((c) => html`<option ${a.condition === c ? raw('selected') : ''}>${c}</option>`)}</select></div>
+    <div><label>Purchase / received date</label><input type="date" name="purchase_date" value="${a.purchase_date || ''}"></div>
+    <div><label>Cost (MVR)</label><input type="number" min="0" step="any" name="purchase_cost" value="${a.purchase_cost ?? ''}"></div>
+    <div><label>Supplier</label><select name="supplier_id">${options(meta.suppliers, a.supplier_id, { blank: '—' })}</select></div>
+    <div><label>Warranty until</label><input type="date" name="warranty_until" value="${a.warranty_until || ''}"></div>
+    <div><label>Last service</label><input type="date" name="last_service_date" value="${a.last_service_date || ''}"></div>
+    <div><label>Next service due</label><input type="date" name="next_service_date" value="${a.next_service_date || ''}"></div>
+    <div class="full"><label>Notes</label><textarea name="notes">${a.notes || ''}</textarea></div>
+    ${!isNew ? html`<div class="full"><label>Note for history (if status or department changed)</label><input name="change_note"></div>` : ''}
+  </form>`, { wide: true, foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">${isNew ? 'Register' : 'Save'}</button>` });
+  $('[data-a=c]', m.el).onclick = m.close;
+  $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
+    const f = $('#af', m.el);
+    if (!f.reportValidity()) return;
+    const r = isNew ? await POST('/assets', formData(f)) : await PUT('/assets/' + a.id, formData(f));
+    m.close();
+    toast(isNew ? `Registered as ${r.asset_tag}` : 'Saved', 'ok');
+    onSaved?.(r.id ? r : { id: a.id });
+  });
+}
+
+async function assetDetail(view, id) {
+  const { asset: a, logs } = await GET('/assets/' + id);
+  view.innerHTML = html`
+    <div class="page-head"><div><div class="small"><a href="#/assets">← Equipment register</a></div><h1>${a.name}</h1>
+      <div class="muted small">${a.asset_tag} ${assetBadge(a.status)}</div></div><div class="spacer"></div>
+      <div class="btn-row">${can('staff') ? html`<button class="btn" id="log">+ Log service / repair</button>` : ''}${can('storekeeper') ? html`<button class="btn primary" id="edit">Edit</button>` : ''}</div></div>
+    <div class="grid grid-2">
+      <div class="panel"><div class="panel-head"><h2>Details</h2></div><div class="panel-body"><dl class="detail-list">
+        <dt>Category</dt><dd>${a.category || '—'}</dd>
+        <dt>Manufacturer / model</dt><dd>${[a.manufacturer, a.model].filter(Boolean).join(' ') || '—'}</dd>
+        <dt>Serial no.</dt><dd>${a.serial_no || '—'}</dd>
+        <dt>Department</dt><dd>${a.department || '—'}</dd>
+        <dt>Location</dt><dd>${a.location || '—'}</dd>
+        <dt>Condition</dt><dd>${a.condition || '—'}</dd>
+        <dt>Purchased</dt><dd>${fmtDate(a.purchase_date) || '—'}${a.purchase_cost != null ? ' · ' + fmtMoney(a.purchase_cost) : ''}</dd>
+        <dt>Supplier</dt><dd>${a.supplier || '—'}</dd>
+        <dt>Warranty until</dt><dd>${fmtDate(a.warranty_until) || '—'}</dd>
+        <dt>Last service</dt><dd>${fmtDate(a.last_service_date) || '—'}</dd>
+        <dt>Next service</dt><dd>${fmtDate(a.next_service_date) || '—'} ${a.next_service_date && a.service_days_left <= 30 ? html`<span class="badge ${a.service_days_left < 0 ? 'bad' : 'warn'}">${a.service_days_left < 0 ? 'Overdue' : 'Due soon'}</span>` : ''}</dd>
+        ${a.notes ? html`<dt>Notes</dt><dd style="white-space:pre-wrap">${a.notes}</dd>` : ''}
+      </dl></div></div>
+      <div class="panel"><div class="panel-head"><h2>History</h2></div>
+        ${logs.length ? html`<div class="table-wrap"><table><tbody>${logs.map((l) => html`<tr><td class="small nowrap muted">${fmtDateTime(l.created_at)}</td><td><strong>${l.event}</strong>${l.note ? html`<div class="small" style="white-space:pre-wrap">${l.note}</div>` : ''}<div class="small muted">${l.by_user || ''}</div></td></tr>`)}</tbody></table></div>` : html`<div class="empty">No history</div>`}
+      </div></div>`.s;
+  $('#edit')?.addEventListener('click', () => assetForm(a, () => route()));
+  $('#log')?.addEventListener('click', () => {
+    const m = modal('Log service / repair / note', html`<form class="form-grid">
+      <div class="full"><label>Event *</label><select name="event"><option>Preventive maintenance / service</option><option>Calibration</option><option>Repair</option><option>Fault reported</option><option>Inspection</option><option>Note</option></select></div>
+      <div class="full"><label>Details</label><textarea name="note" placeholder="What was done, by whom, cost, parts replaced…"></textarea></div>
+      <div class="full"><label class="check"><input type="checkbox" name="is_service"> This was a service — set “last service” to today</label></div>
+      <div><label>Next service due</label><input type="date" name="next_service_date"></div></form>`,
+    { foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
+    $('[data-a=c]', m.el).onclick = m.close;
+    $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
+      await POST(`/assets/${a.id}/log`, formData($('form', m.el)));
+      m.close(); toast('Logged', 'ok'); route();
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Reports
+// ---------------------------------------------------------------------------
+PAGES.reports = async (view, { query }) => {
+  const meta = await loadMeta();
+  const tabs = { stock: 'Stock on hand', consumption: 'Consumption', expiry: 'Expiry', reorder: 'Reorder list' };
+  let tab = tabs[query.get('tab')] ? query.get('tab') : 'stock';
+  view.innerHTML = html`
+    <div class="page-head"><h1>Reports</h1><div class="spacer"></div><div class="btn-row"><button class="btn" id="csv">Export CSV (Excel)</button><button class="btn" data-print>Print / save as PDF</button></div></div>
+    <div class="tabs no-print" id="tabs" style="margin-bottom:14px">${Object.entries(tabs).map(([k, l]) => html`<button data-t="${k}">${l}</button>`)}</div>
+    <div class="panel"><div class="panel-head" id="flt"></div><div id="out"></div></div>`.s;
+  let exportFn = () => {};
+  const kindSel = html`<div><label>Item type</label><select name="kind"><option value="">All</option>${Object.entries(KINDS).map(([k, l]) => html`<option value="${k}">${l}</option>`)}</select></div>`;
+  const show = async () => {
+    $$('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.t === tab));
+    const flt = $('#flt');
+    const out = $('#out');
+    out.innerHTML = '<div class="empty">Loading…</div>';
+    if (tab === 'stock' || tab === 'reorder') {
+      if (!flt.dataset.t || flt.dataset.t !== tab) flt.innerHTML = html`<form class="filters">${kindSel}</form>`.s;
+      const kind = $('[name=kind]', flt).value;
+      let rows = (await GET('/reports/stock' + (kind ? '?kind=' + kind : ''))).items;
+      if (tab === 'reorder') rows = rows.filter((i) => i.reorder_level > 0 && i.usable_stock <= i.reorder_level);
+      const total = rows.reduce((a, i) => a + i.stock_value, 0);
+      const title = tab === 'stock' ? 'Stock on hand' : 'Reorder list';
+      out.innerHTML = html`${printHeader(title + (kind ? ' – ' + KINDS[kind] : ''), `As of ${fmtDate(today())}`)}
+        ${rows.length ? html`<div class="table-wrap"><table><thead><tr><th>Code</th><th>Item</th><th>Category</th><th>Unit</th><th class="num">Usable</th><th class="num">Expired</th><th class="num">Reorder level</th>
+        ${tab === 'reorder' ? html`<th class="num">Suggested order</th>` : html`<th>Next expiry</th><th class="num">Value (MVR)</th>`}</tr></thead><tbody>
+        ${rows.map((i) => html`<tr><td class="nowrap">${i.code}</td><td>${i.name} ${i.strength || ''}</td><td class="small">${i.category}</td><td>${i.unit}</td>
+          <td class="num">${fmtNum(i.usable_stock)}</td><td class="num">${i.expired_stock ? fmtNum(i.expired_stock) : ''}</td><td class="num">${fmtNum(i.reorder_level)}</td>
+          ${tab === 'reorder' ? html`<td class="num"><strong>${fmtNum(Math.max(0, i.reorder_level * 2 - i.usable_stock))}</strong></td>` : html`<td class="nowrap">${fmtDate(i.next_expiry)}</td><td class="num">${fmtNum(i.stock_value)}</td>`}</tr>`)}
+        </tbody>${tab === 'stock' ? html`<tfoot><tr><td colspan="9" class="num">Total value: ${fmtMoney(total)}</td></tr></tfoot>` : ''}</table></div>
+        ${tab === 'reorder' ? html`<div class="panel-body small muted">Suggested order = 2 × reorder level − usable stock. Adjust to your supply cycle.</div>` : ''}`
+        : html`<div class="empty">${tab === 'reorder' ? 'Nothing needs reordering.' : 'No items.'}</div>`}`.s;
+      exportFn = () => downloadCSV(`ihc-${tab}-${today()}.csv`,
+        ['Code', 'Item', 'Strength', 'Category', 'Type', 'Unit', 'Usable stock', 'Expired stock', 'Reorder level', 'Next expiry', 'Value (MVR)', ...(tab === 'reorder' ? ['Suggested order'] : [])],
+        rows.map((i) => [i.code, i.name, i.strength, i.category, KINDS[i.kind], i.unit, i.usable_stock, i.expired_stock, i.reorder_level, i.next_expiry, i.stock_value.toFixed(2), ...(tab === 'reorder' ? [Math.max(0, i.reorder_level * 2 - i.usable_stock)] : [])]));
+    } else if (tab === 'consumption') {
+      if (flt.dataset.t !== tab) flt.innerHTML = html`<form class="filters">
+        <div><label>From</label><input type="date" name="from" value="${firstOfMonth()}"></div>
+        <div><label>To</label><input type="date" name="to" value="${today()}"></div>${kindSel}
+        <div><label>Department</label><select name="department_id">${options(meta.departments, null, { blank: 'All' })}</select></div></form>`.s;
+      const f = formData($('form', flt));
+      const p = new URLSearchParams(Object.entries(f).filter(([, v]) => v));
+      const r = await GET('/reports/consumption?' + p);
+      const dept = meta.departments.find((d) => String(d.id) === f.department_id);
+      out.innerHTML = html`${printHeader('Consumption report' + (dept ? ' – ' + dept.name : '') + (f.kind ? ' – ' + KINDS[f.kind] : ''), `${fmtDate(r.from)} – ${fmtDate(r.to)}`)}
+        <div class="panel-body"><h3>By item</h3></div>
+        ${r.by_item.length ? html`<div class="table-wrap"><table><thead><tr><th>Code</th><th>Item</th><th>Category</th><th class="num">Issued</th><th class="num">Returned</th><th class="num">Net used</th><th>Unit</th><th class="num">No. of issues</th></tr></thead><tbody>
+          ${r.by_item.map((i) => html`<tr><td>${i.code}</td><td>${i.name}</td><td class="small">${i.category}</td><td class="num">${fmtNum(i.issued)}</td><td class="num">${i.returned ? fmtNum(i.returned) : ''}</td><td class="num"><strong>${fmtNum(i.net)}</strong></td><td>${i.unit}</td><td class="num">${i.issue_count}</td></tr>`)}
+          </tbody></table></div>` : html`<div class="empty">No issues in this period.</div>`}
+        ${r.by_department.length ? html`<div class="panel-body"><h3>By department</h3></div><div class="table-wrap"><table><thead><tr><th>Department</th><th class="num">Different items</th><th class="num">Issue lines</th></tr></thead><tbody>
+          ${r.by_department.map((d) => html`<tr><td>${d.department}</td><td class="num">${d.items}</td><td class="num">${d.issues}</td></tr>`)}</tbody></table></div>` : ''}`.s;
+      exportFn = () => downloadCSV(`ihc-consumption-${r.from}-to-${r.to}.csv`, ['Code', 'Item', 'Category', 'Issued', 'Returned', 'Net used', 'Unit', 'Number of issues'],
+        r.by_item.map((i) => [i.code, i.name, i.category, i.issued, i.returned, i.net, i.unit, i.issue_count]));
+    } else if (tab === 'expiry') {
+      if (flt.dataset.t !== tab) flt.innerHTML = html`<form class="filters"><div><label>Show batches expiring within</label><select name="days">
+        ${[30, 60, 90, 180, 365].map((n) => html`<option value="${n}" ${String(n) === String(S.settings.expiry_warning_days || 90) ? raw('selected') : ''}>${n} days</option>`)}</select></div></form>`.s;
+      const days = $('[name=days]', flt).value;
+      const r = await GET('/reports/expiry?days=' + days);
+      const value = r.batches.reduce((a, b) => a + b.value, 0);
+      out.innerHTML = html`${printHeader('Expiry report', `Expired and expiring within ${days} days, as of ${fmtDate(today())}`)}
+        ${r.batches.length ? html`<div class="table-wrap"><table><thead><tr><th>Code</th><th>Item</th><th>Batch</th><th>Expiry</th><th>Status</th><th class="num">Qty</th><th>Unit</th><th class="num">Value (MVR)</th><th>Supplier</th></tr></thead><tbody>
+          ${r.batches.map((b) => html`<tr class="clickable" data-href="#/items/${b.item_id}"><td>${b.code}</td><td>${b.name}</td><td>${b.batch_no || '—'}</td><td class="nowrap">${fmtDate(b.expiry_date)}</td><td>${expiryBadge(b.days_left)}</td>
+            <td class="num">${fmtNum(b.qty)}</td><td>${b.unit}</td><td class="num">${fmtNum(b.value)}</td><td class="small">${b.supplier || ''}</td></tr>`)}
+          </tbody><tfoot><tr><td colspan="9" class="num">Value at risk: ${fmtMoney(value)}</td></tr></tfoot></table></div>`
+        : html`<div class="empty">No batches expiring within ${days} days.</div>`}`.s;
+      $$('[data-href]', out).forEach((tr) => tr.onclick = () => { location.hash = tr.dataset.href; });
+      exportFn = () => downloadCSV(`ihc-expiry-${today()}.csv`, ['Code', 'Item', 'Category', 'Batch', 'Expiry', 'Days left', 'Qty', 'Unit', 'Unit cost', 'Value (MVR)', 'Supplier'],
+        r.batches.map((b) => [b.code, b.name, b.category, b.batch_no, b.expiry_date, b.days_left, b.qty, b.unit, b.unit_cost, b.value.toFixed(2), b.supplier]));
+    }
+    flt.dataset.t = tab;
+    $('form', flt).onchange = show;
+  };
+  $$('#tabs button').forEach((b) => b.onclick = () => { tab = b.dataset.t; show(); });
+  $('#csv').onclick = () => exportFn();
+  await show();
+};
+
+// ---------------------------------------------------------------------------
+// Suppliers
+// ---------------------------------------------------------------------------
+function supplierForm(s, onSaved) {
+  const isNew = !s;
+  s = s || { active: true };
+  const m = modal(isNew ? 'Add supplier' : 'Edit supplier', html`<form class="form-grid">
+    <div class="full"><label>Name *</label><input name="name" required value="${s.name || ''}" placeholder="e.g. STO Pharmacy, Ungoofaaru Regional Hospital, HPA"></div>
+    <div><label>Contact person</label><input name="contact" value="${s.contact || ''}"></div>
+    <div><label>Phone</label><input name="phone" value="${s.phone || ''}"></div>
+    <div><label>Email</label><input name="email" type="email" value="${s.email || ''}"></div>
+    <div class="full"><label>Notes</label><textarea name="notes">${s.notes || ''}</textarea></div>
+    ${!isNew ? html`<div class="full"><label class="check"><input type="checkbox" name="active" ${s.active ? raw('checked') : ''}> Active</label></div>` : ''}
+  </form>`, { foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
+  $('[data-a=c]', m.el).onclick = m.close;
+  $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
+    const f = $('form', m.el);
+    if (!f.reportValidity()) return;
+    const r = isNew ? await POST('/suppliers', formData(f)) : await PUT('/suppliers/' + s.id, formData(f));
+    m.close(); toast('Supplier saved', 'ok');
+    onSaved?.(r.id ? r : { id: s.id });
+  });
+}
+PAGES.suppliers = async (view) => {
+  const meta = await loadMeta(true);
+  view.innerHTML = html`<div class="page-head"><h1>Suppliers &amp; sources</h1><div class="spacer"></div>${can('storekeeper') ? html`<button class="btn primary" id="add">+ Add supplier</button>` : ''}</div>
+    <div class="panel">${meta.suppliers.length ? html`<div class="table-wrap"><table><thead><tr><th>Name</th><th>Contact</th><th>Phone</th><th>Email</th><th>Status</th></tr></thead><tbody>
+      ${meta.suppliers.map((s) => html`<tr class="${can('storekeeper') ? 'clickable' : ''}" data-id="${s.id}"><td><strong>${s.name}</strong>${s.notes ? html`<div class="small muted">${s.notes}</div>` : ''}</td><td>${s.contact || ''}</td><td>${s.phone || ''}</td><td>${s.email || ''}</td><td>${s.active ? html`<span class="badge ok">Active</span>` : html`<span class="badge">Inactive</span>`}</td></tr>`)}
+    </tbody></table></div>` : html`<div class="empty">No suppliers yet.</div>`}</div>`.s;
+  const reload = async () => { await loadMeta(true); route(); };
+  $('#add')?.addEventListener('click', () => supplierForm(null, reload));
+  if (can('storekeeper')) $$('[data-id]', view).forEach((tr) => tr.onclick = () => supplierForm(meta.suppliers.find((s) => String(s.id) === tr.dataset.id), reload));
+};
+
+// ---------------------------------------------------------------------------
+// Settings & users (admin)
+// ---------------------------------------------------------------------------
+PAGES.settings = async (view) => {
+  if (!can('admin')) throw new Error('Only administrators can open settings');
+  const meta = await loadMeta(true);
+  const { users } = await GET('/users');
+  const st = meta.settings;
+  view.innerHTML = html`<div class="page-head"><h1>Settings &amp; users</h1></div>
+    <div class="grid grid-2">
+      <div class="panel"><div class="panel-head"><h2>Health center</h2></div><div class="panel-body">
+        <form id="sf" class="form-grid">
+          <div class="full"><label>Name</label><input name="center_name" value="${st.center_name}"></div>
+          <div class="full"><label>Address (shown on printed reports)</label><input name="center_address" value="${st.center_address || ''}"></div>
+          <div><label>Expiry warning (days)</label><input name="expiry_warning_days" type="number" min="1" max="730" value="${st.expiry_warning_days}"></div>
+          <div class="full"><button class="btn primary" type="submit">Save</button></div>
+        </form></div></div>
+      <div class="panel"><div class="panel-head"><h2>Roles</h2></div><div class="panel-body small">
+        <dl class="detail-list">
+          <dt><strong>Administrator</strong></dt><dd>Everything, including users, settings, departments and deleting items.</dd>
+          <dt><strong>Store keeper / Pharmacist</strong></dt><dd>Add &amp; edit items, receive stock, stock counts, disposal, suppliers, equipment.</dd>
+          <dt><strong>Staff</strong></dt><dd>View stock, issue stock to departments, record returns, log equipment faults/services.</dd>
+          <dt><strong>Viewer</strong></dt><dd>Read-only: stock, transactions and reports.</dd>
+        </dl></div></div>
+    </div>
+    <div class="panel" style="margin-top:16px"><div class="panel-head"><h2>Staff accounts</h2><span class="spacer"></span><button class="btn primary" id="adduser">+ Add user</button></div>
+      <div class="table-wrap"><table><thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Status</th><th>Last sign-in</th></tr></thead><tbody>
+      ${users.map((u) => html`<tr class="clickable" data-uid="${u.id}"><td><strong>${u.full_name}</strong><div class="small muted">${u.designation || ''}</div></td><td>${u.username}</td><td>${ROLE_LABEL[u.role]}</td>
+        <td>${!u.active ? html`<span class="badge">Disabled</span>` : u.locked ? html`<span class="badge bad">Locked</span>` : html`<span class="badge ok">Active</span>`}</td><td class="small muted">${u.last_login_at ? fmtDateTime(u.last_login_at) : 'Never'}</td></tr>`)}
+      </tbody></table></div></div>
+    <div class="grid grid-2" style="margin-top:16px">
+      <div class="panel"><div class="panel-head"><h2>Departments / units</h2><span class="spacer"></span><button class="btn small" id="adddept">+ Add</button></div>
+        <div class="table-wrap"><table><tbody>${meta.departments.map((d) => html`<tr class="clickable" data-did="${d.id}"><td>${d.name}</td><td>${d.active ? '' : html`<span class="badge">Inactive</span>`}</td></tr>`)}</tbody></table></div></div>
+      <div class="panel"><div class="panel-head"><h2>Item categories</h2><span class="spacer"></span><button class="btn small" id="addcat">+ Add</button></div>
+        <div class="table-wrap"><table><tbody>${meta.categories.map((c) => html`<tr class="clickable" data-cid="${c.id}"><td>${c.name}</td><td class="small muted">${KINDS[c.kind]}</td></tr>`)}</tbody></table></div></div>
+    </div>`.s;
+  $('#sf').onsubmit = (e) => { e.preventDefault(); busy($('button', e.target), async () => { await PUT('/settings', formData(e.target)); await loadMeta(true); toast('Settings saved', 'ok'); renderShell(); route(); }); };
+  $('#adduser').onclick = () => userForm(null);
+  $$('[data-uid]', view).forEach((tr) => tr.onclick = () => userForm(users.find((u) => String(u.id) === tr.dataset.uid)));
+  const simple = (kind, rec) => {
+    const isDept = kind === 'departments';
+    const m = modal(`${rec ? 'Edit' : 'Add'} ${isDept ? 'department' : 'category'}`, html`<form class="form-grid">
+      <div class="full"><label>Name *</label><input name="name" required value="${rec?.name || ''}"></div>
+      ${isDept ? (rec ? html`<div class="full"><label class="check"><input type="checkbox" name="active" ${rec.active ? raw('checked') : ''}> Active</label></div>` : '')
+        : html`<div class="full"><label>Type *</label><select name="kind">${Object.entries(KINDS).map(([k, l]) => html`<option value="${k}" ${rec?.kind === k ? raw('selected') : ''}>${l}</option>`)}</select></div>`}
+    </form>`, { foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
+    $('[data-a=c]', m.el).onclick = m.close;
+    $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
+      const f = $('form', m.el);
+      if (!f.reportValidity()) return;
+      rec ? await PUT(`/${kind}/${rec.id}`, formData(f)) : await POST(`/${kind}`, formData(f));
+      m.close(); toast('Saved', 'ok'); route();
+    });
+  };
+  $('#adddept').onclick = () => simple('departments');
+  $('#addcat').onclick = () => simple('categories');
+  $$('[data-did]', view).forEach((tr) => tr.onclick = () => simple('departments', meta.departments.find((d) => String(d.id) === tr.dataset.did)));
+  $$('[data-cid]', view).forEach((tr) => tr.onclick = () => simple('categories', meta.categories.find((d) => String(d.id) === tr.dataset.cid)));
+};
+
+function userForm(u) {
+  const isNew = !u;
+  u = u || { role: 'staff', active: true };
+  const m = modal(isNew ? 'Add staff account' : 'Edit staff account', html`<form class="form-grid">
+    <div><label>Full name *</label><input name="full_name" required value="${u.full_name || ''}"></div>
+    <div><label>Designation</label><input name="designation" value="${u.designation || ''}" placeholder="e.g. Staff Nurse, Pharmacist"></div>
+    <div><label>Username *</label><input name="username" required ${!isNew ? raw('disabled') : ''} value="${u.username || ''}" autocapitalize="none" pattern="[A-Za-z0-9._\\-]{3,50}"></div>
+    <div><label>Role *</label><select name="role">${Object.entries(ROLE_LABEL).map(([k, l]) => html`<option value="${k}" ${u.role === k ? raw('selected') : ''}>${l}</option>`)}</select></div>
+    <div><label>${isNew ? 'Temporary password *' : 'Reset password'}</label><input name="${isNew ? 'password' : 'new_password'}" type="text" minlength="8" ${isNew ? raw('required') : ''} autocomplete="off" placeholder="${isNew ? 'min. 8 characters' : 'leave blank to keep'}">
+      <div class="field-hint">They will be asked to change it on first sign-in.</div></div>
+    ${!isNew ? html`<div><label class="check" style="margin-top:24px"><input type="checkbox" name="active" ${u.active ? raw('checked') : ''}> Account active</label>
+      ${u.locked ? html`<label class="check"><input type="checkbox" name="unlock" checked> Unlock (too many failed sign-ins)</label>` : ''}</div>` : ''}
+  </form>`, { wide: true, foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
+  $('[data-a=c]', m.el).onclick = m.close;
+  $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
+    const f = $('form', m.el);
+    if (!f.reportValidity()) return;
+    isNew ? await POST('/users', formData(f)) : await PUT('/users/' + u.id, formData(f));
+    m.close(); toast('Account saved', 'ok'); route();
+  });
+}
+
+PAGES.account = async (view) => {
+  view.innerHTML = html`<div class="page-head"><h1>My account</h1></div>
+    <div class="grid grid-2"><div class="panel"><div class="panel-head"><h2>Profile</h2></div><div class="panel-body"><dl class="detail-list">
+      <dt>Name</dt><dd>${S.user.full_name}</dd><dt>Designation</dt><dd>${S.user.designation || '—'}</dd><dt>Username</dt><dd>${S.user.username}</dd><dt>Role</dt><dd>${ROLE_LABEL[S.user.role]}</dd></dl></div></div>
+    <div class="panel"><div class="panel-head"><h2>Change password</h2></div><div class="panel-body">
+      <form id="pf" class="form-grid">
+        <div class="full"><label>Current password</label><input name="current_password" type="password" required autocomplete="current-password"></div>
+        <div><label>New password</label><input name="new_password" type="password" minlength="8" required autocomplete="new-password"></div>
+        <div><label>Confirm</label><input name="new_password2" type="password" minlength="8" required autocomplete="new-password"></div>
+        <div class="full"><button class="btn primary">Change password</button></div></form></div></div></div>`.s;
+  $('#pf').onsubmit = (e) => {
+    e.preventDefault();
+    busy($('button', e.target), async () => {
+      const d = formData(e.target);
+      if (d.new_password !== d.new_password2) throw new Error('Passwords do not match');
+      await POST('/me/password', d);
+      e.target.reset();
+      toast('Password changed', 'ok');
+    });
+  };
+};
+
+render();
