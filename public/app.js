@@ -1311,7 +1311,9 @@ function rosterSheet(d, edit) {
                  <td class="r-name">${r.name}${r.inactive ? html` <span class="small muted">(left)</span>` : ''}${edit ? html`<button class="r-fill no-print" data-fill="${r.key}" title="Fill the whole week">⋯</button>` : ''}</td>`
           : r.labelSpan ? html`<td colspan="2" rowspan="${r.labelSpan}" class="r-xlabel">${r.label}${edit ? html`<button class="r-fill no-print" data-fill="${r.key}" title="Fill the whole week">⋯</button>` : ''}</td>` : ''}
         ${edit
-          ? d.days.map((day) => { const v = d.cells[r.key]?.[day] || ''; return html`<td class="r-in ${rosterClass(v)} ${dayIndex(day) === 5 ? 'r-fri' : ''}"><input data-k="${r.key}" data-d="${day}" value="${v}" list="rcodes" maxlength="40" autocomplete="off" aria-label="${r.name || r.label || 'Row'} ${day}"></td>`; })
+          ? d.days.map((day) => { const v = d.cells[r.key]?.[day] || ''; return html`<td class="r-in ${rosterClass(v)} ${dayIndex(day) === 5 ? 'r-fri' : ''}">${r.kind === 'staff'
+            ? html`<button type="button" class="r-cell" data-k="${r.key}" data-d="${day}" aria-label="${r.name} ${day}: ${v || 'empty'}">${v || '\u00a0'}</button>`
+            : html`<input data-k="${r.key}" data-d="${day}" value="${v}" list="rcodes" maxlength="40" autocomplete="off" aria-label="${r.label || 'Row'} ${day}">`}</td>`; })
           : rosterCellsView(d, r)}
       </tr>`) : html`<tr><td colspan="9" class="empty">No staff on this roster yet.${edit ? ' Use “Staff list” to add people.' : ''}</td></tr>`}</tbody>
     </table></div>
@@ -1371,7 +1373,7 @@ PAGES.roster = async (view, { id, query }) => {
       </div>
     </div>
     ${editing ? html`<div class="panel-body roster-tools">
-      <span class="small muted">Type a shift in any box — it saves by itself. Use ↑ ↓ or Enter to move. “⋯” fills a whole week (e.g. AL).</span>
+      <span class="small muted">Click a box and pick the shift — it saves by itself. Arrow keys move; typing a letter jumps to that shift. “⋯” fills a whole week (e.g. AL).</span>
       <div class="spacer" style="flex:1"></div>
       <button class="btn small" id="copyPrev">Copy last week</button>
       <button class="btn small" id="clearWk">Clear week</button>
@@ -1386,31 +1388,47 @@ PAGES.roster = async (view, { id, query }) => {
   if (!editing) return;
 
   // ----- editing -----
-  const inputs = $$('input[data-k]', view);
-  const save = async (inp) => {
-    const td = inp.parentElement;
-    const value = inp.value.trim();
-    const before = d.cells[inp.dataset.k]?.[inp.dataset.d] || '';
-    if (value === before) return;
-    td.classList.add('r-saving'); td.classList.remove('r-err');
+  const cells = $$('[data-k]', view); // 7 per row, in row order
+  const tdClass = (v, day) => `r-in ${rosterClass(v)} ${dayIndex(day) === 5 ? 'r-fri' : ''}`;
+  const saveCell = async (el, value) => {
+    const td = el.parentElement;
+    const k = el.dataset.k, day = el.dataset.d;
+    value = String(value || '').trim();
+    const before = d.cells[k]?.[day] || '';
+    if (value === before) { if (el.tagName === 'BUTTON') el.textContent = before || '\u00a0'; return; }
+    if (el.tagName === 'BUTTON') el.textContent = value || '\u00a0';
+    td.className = tdClass(value, day);
+    td.classList.add('r-saving');
     try {
-      const r = await PUT(`/roster/${section}/cell`, { row_key: inp.dataset.k, date: inp.dataset.d, value });
-      (d.cells[inp.dataset.k] ||= {})[inp.dataset.d] = r.value;
-      inp.value = r.value;
-    } catch (e) { td.classList.add('r-err'); toast(e.message, 'error'); }
-    finally { td.classList.remove('r-saving'); }
+      const r = await PUT(`/roster/${section}/cell`, { row_key: k, date: day, value });
+      (d.cells[k] ||= {})[day] = r.value;
+      if (el.tagName === 'BUTTON') { el.textContent = r.value || '\u00a0'; el.setAttribute('aria-label', `${day}: ${r.value || 'empty'}`); } else el.value = r.value;
+      td.className = tdClass(r.value, day);
+    } catch (e) {
+      if (el.tagName === 'BUTTON') el.textContent = before || '\u00a0'; else el.value = before;
+      td.className = tdClass(before, day) + ' r-err';
+      toast(e.message, 'error');
+    }
   };
-  inputs.forEach((inp, idx) => {
-    inp.addEventListener('input', () => { inp.parentElement.className = `r-in ${rosterClass(inp.value)} ${dayIndex(inp.dataset.d) === 5 ? 'r-fri' : ''}`; });
-    inp.addEventListener('change', () => save(inp));
-    inp.addEventListener('keydown', (e) => {
-      const move = e.key === 'ArrowDown' || e.key === 'Enter' ? 7 : e.key === 'ArrowUp' ? -7 : 0;
-      if (!move) return;
-      e.preventDefault();
-      const next = inputs[idx + move];
-      if (next) { next.focus(); next.select(); } else inp.blur();
+  const moveFrom = (el, step) => { const next = cells[cells.indexOf(el) + step]; if (next) { next.focus(); next.select?.(); } };
+  cells.forEach((el) => {
+    if (el.tagName === 'BUTTON') {
+      el.onclick = () => openShiftPicker(el, section, (v) => saveCell(el, v));
+      el.addEventListener('keydown', (e) => {
+        const step = { ArrowDown: 7, ArrowUp: -7, ArrowRight: 1, ArrowLeft: -1 }[e.key];
+        if (step) { e.preventDefault(); moveFrom(el, step); return; }
+        if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); saveCell(el, ''); return; }
+        if (/^[a-z]$/i.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); openShiftPicker(el, section, (v) => saveCell(el, v), e.key); }
+      });
+      return;
+    }
+    el.addEventListener('input', () => { el.parentElement.className = tdClass(el.value, el.dataset.d); });
+    el.addEventListener('change', () => saveCell(el, el.value));
+    el.addEventListener('focus', () => el.select());
+    el.addEventListener('keydown', (e) => {
+      const step = e.key === 'ArrowDown' || e.key === 'Enter' ? 7 : e.key === 'ArrowUp' ? -7 : 0;
+      if (step) { e.preventDefault(); moveFrom(el, step); }
     });
-    inp.addEventListener('focus', () => inp.select());
   });
   $$('[data-fill]', view).forEach((b) => b.onclick = () => {
     const key = b.dataset.fill;
@@ -1436,6 +1454,66 @@ PAGES.roster = async (view, { id, query }) => {
   $('#staffBtn', view).onclick = () => rosterStaffModal(section, d);
   $('#cfgBtn', view).onclick = () => rosterConfigModal(section, d);
 };
+
+// Shift codes offered in the pick-list, per roster. Colours are only for the list.
+const SHIFT_COLORS = { M: '#a9d18e', E: '#9dc3e6', N: '#b4a7d6', F: '#f4b6c2', OFF: '#f4a582', AL: '#ffe699', SL: '#d5a6bd', ML: '#d5a6bd', ONCALL: '#f8cbad', PH: '#c9c9c9' };
+const SHIFT_LISTS = {
+  hca: ['M', 'E', 'N', 'OFF', 'OFF*', 'AL', 'SL', 'ONCALL'],
+  nurses: ['M', 'E', 'N', 'M*', 'E*', 'N*', 'OFF', 'OFF©', 'OFF®', 'AL', 'SL'],
+  doctors: ['M', 'E', 'F', 'N', 'OFF', 'AL', 'SL', 'ONCALL'],
+};
+const shiftColor = (code) => SHIFT_COLORS[String(code).toUpperCase().replace(/[^A-Z]/g, '')] || '#e7e6e6';
+let closePicker = null;
+function openShiftPicker(anchor, section, onPick, typed = '') {
+  if (closePicker) closePicker();
+  const current = anchor.textContent.trim();
+  const codes = SHIFT_LISTS[section] || SHIFT_LISTS.hca;
+  const box = document.createElement('div');
+  box.className = 'shift-picker';
+  box.setAttribute('role', 'listbox');
+  box.innerHTML = html`<button type="button" class="sp-opt sp-clear" data-v="" title="Clear">–</button>${codes.map((c) => html`<button type="button" class="sp-opt ${c === current ? 'sp-cur' : ''}" data-v="${c}" style="background:${shiftColor(c)}">${c}</button>`)}<button type="button" class="sp-opt sp-other" data-other>Other…</button>`.s;
+  document.body.appendChild(box);
+  const r = anchor.getBoundingClientRect();
+  box.style.minWidth = Math.max(r.width, 64) + 'px';
+  const h = box.offsetHeight;
+  const top = window.innerHeight - r.bottom > h + 8 || r.top < h ? r.bottom + 2 : r.top - h - 2;
+  box.style.top = Math.max(4, top) + 'px';
+  box.style.left = Math.min(window.innerWidth - box.offsetWidth - 4, Math.max(4, r.left)) + 'px';
+  const opts = $$('.sp-opt', box);
+  const close = (refocus = true) => {
+    box.remove(); document.removeEventListener('mousedown', outside, true); window.removeEventListener('scroll', onScroll, true); window.removeEventListener('resize', onScroll);
+    closePicker = null; if (refocus) anchor.focus();
+  };
+  const outside = (e) => { if (!box.contains(e.target) && e.target !== anchor) close(false); };
+  const onScroll = (e) => { if (!box.contains(e.target)) close(false); };
+  closePicker = () => close(false);
+  document.addEventListener('mousedown', outside, true);
+  window.addEventListener('scroll', onScroll, true);
+  window.addEventListener('resize', onScroll);
+  const pick = (v) => { close(); onPick(v); };
+  opts.forEach((o) => o.onclick = () => {
+    if (o.dataset.other === undefined) return pick(o.dataset.v);
+    box.innerHTML = html`<input class="sp-input" maxlength="40" value="${current}" placeholder="Type shift"><button type="button" class="sp-opt sp-ok">OK</button>`.s;
+    const inp = $('.sp-input', box);
+    inp.focus(); inp.select();
+    inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); pick(inp.value); } if (e.key === 'Escape') close(); };
+    $('.sp-ok', box).onclick = () => pick(inp.value);
+  });
+  box.addEventListener('keydown', (e) => {
+    const i = opts.indexOf(document.activeElement);
+    if (e.key === 'Escape') { e.preventDefault(); close(); }
+    else if (e.key === 'ArrowDown' && i >= 0) { e.preventDefault(); opts[Math.min(opts.length - 1, i + 1)].focus(); }
+    else if (e.key === 'ArrowUp' && i >= 0) { e.preventDefault(); opts[Math.max(0, i - 1)].focus(); }
+    else if (e.key === 'Tab') close(false);
+    else if (/^[a-z]$/i.test(e.key) && i >= 0) {
+      const k = e.key.toUpperCase();
+      const list = opts.filter((o) => (o.dataset.v || '').startsWith(k));
+      if (list.length) { e.preventDefault(); list[(list.indexOf(document.activeElement) + 1) % list.length].focus(); }
+    }
+  });
+  const first = typed ? opts.find((o) => (o.dataset.v || '').startsWith(typed.toUpperCase())) : null;
+  (first || opts.find((o) => o.classList.contains('sp-cur')) || opts[1]).focus();
+}
 
 function rosterStaffModal(section, d) {
   const des = [...new Set(d.staff.map((s) => s.designation))];
