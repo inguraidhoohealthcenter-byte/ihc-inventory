@@ -1,5 +1,6 @@
 // Inguraidhoo Health Center – Inventory Management (front end)
 // Plain JavaScript, no build step. Talks to /api/* (Netlify Function).
+import { downloadXLSX } from './xlsx.js';
 
 // ---------------------------------------------------------------------------
 // Utilities
@@ -102,18 +103,18 @@ async function busy(btn, fn) {
   finally { if (btn) btn.disabled = false; }
 }
 
-function downloadCSV(filename, headers, rows) {
-  const cell = (v) => {
-    const s = v === null || v === undefined ? '' : String(v);
-    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
-  };
-  const text = '﻿' + [headers, ...rows].map((r) => r.map(cell).join(',')).join('\r\n');
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
-  a.download = filename;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+// Exports a styled Excel (.xlsx) file. opts: { title, period, totals: [header names], tint(row) -> 'bad'|'warn'|null }
+function downloadExcel(filename, headers, rows, opts = {}) {
+  downloadXLSX(filename, headers, rows, {
+    title: `${S.settings.center_name || 'Inguraidhoo Health Center'} — ${opts.title || 'Export'}`,
+    subtitle: [S.settings.center_address, opts.period, `Exported ${fmtDateTime(new Date())} by ${S.user.full_name}`].filter(Boolean).join('  ·  '),
+    sheet: opts.title || 'Export',
+    totals: opts.totals,
+    tint: opts.tint,
+  });
 }
+const stockStatus = (i) => (i.usable_stock <= 0 ? 'Out of stock' : i.reorder_level > 0 && i.usable_stock <= i.reorder_level ? 'Low' : 'OK');
+const statusTint = (col) => (r) => (/Out|Expired|Overdue/.test(r[col]) ? 'bad' : /Low|Expiring|Due/.test(r[col]) ? 'warn' : null);
 
 function modal(title, body, { wide = false, foot = null } = {}) {
   const back = document.createElement('div');
@@ -482,7 +483,7 @@ PAGES.items = async (view, { id, query }) => {
   const meta = await loadMeta();
   view.innerHTML = html`
     <div class="page-head"><h1>Stock items</h1><div class="spacer"></div>
-      <div class="btn-row"><button class="btn" id="csv">Export CSV</button>${can('storekeeper') ? html`<button class="btn primary" id="add">+ Add item</button>` : ''}</div></div>
+      <div class="btn-row"><button class="btn" id="csv">Export Excel</button>${can('storekeeper') ? html`<button class="btn primary" id="add">+ Add item</button>` : ''}</div></div>
     <div class="panel">
       <div class="panel-head" style="display:block">
         <div class="tabs" id="kinds"><button data-k="">All</button>${Object.entries(KINDS).map(([k, l]) => html`<button data-k="${k}">${l}</button>`)}</div>
@@ -530,9 +531,10 @@ PAGES.items = async (view, { id, query }) => {
   $('#status').onchange = (e) => { st.status = e.target.value; load(); };
   $('#inactive').onchange = (e) => { st.inactive = e.target.checked; load(); };
   $('#add')?.addEventListener('click', () => itemForm(null, (r) => { location.hash = '#/items/' + r.id; }));
-  $('#csv').onclick = () => downloadCSV(`ihc-stock-items-${today()}.csv`,
-    ['Code', 'Name', 'Strength', 'Form', 'Category', 'Type', 'Unit', 'Usable stock', 'Expired stock', 'Reorder level', 'Next expiry', 'Location', 'Stock value (MVR)'],
-    rows.map((i) => [i.code, i.name, i.strength, i.dosage_form, i.category, KINDS[i.kind], i.unit, i.usable_stock, i.expired_stock, i.reorder_level, i.next_expiry, i.storage_location, i.stock_value.toFixed(2)]));
+  $('#csv').onclick = () => downloadExcel(`ihc-stock-items-${today()}.xlsx`,
+    ['Code', 'Name', 'Strength', 'Form', 'Category', 'Type', 'Unit', 'Usable stock', 'Expired stock', 'Reorder level', 'Next expiry', 'Location', 'Stock value (MVR)', 'Status'],
+    rows.map((i) => [i.code, i.name, i.strength, i.dosage_form, i.category, KINDS[i.kind], i.unit, i.usable_stock, i.expired_stock, i.reorder_level, i.next_expiry, i.storage_location, Number(i.stock_value.toFixed(2)), stockStatus(i)]),
+    { title: 'Stock items', period: `As of ${fmtDate(today())}`, totals: ['Stock value (MVR)'], tint: statusTint(13) });
   setKind(st.kind);
 };
 
@@ -628,7 +630,7 @@ async function itemDetail(view, id) {
           ${i.notes ? html`<dt>Notes</dt><dd style="white-space:pre-wrap">${i.notes}</dd>` : ''}
         </dl></div></div>
     </div>
-    <div class="panel" style="margin-top:16px"><div class="panel-head"><h2>Stock card (history)</h2><span class="spacer"></span><button class="btn small" id="csv">Export CSV</button></div>
+    <div class="panel" style="margin-top:16px"><div class="panel-head"><h2>Stock card (history)</h2><span class="spacer"></span><button class="btn small" id="csv">Export Excel</button></div>
       ${movementTable(d.movements, { showItem: false })}</div>`.s;
   $('#edit')?.addEventListener('click', () => itemForm(i, () => route()));
   $('#del')?.addEventListener('click', async () => {
@@ -644,7 +646,7 @@ async function itemDetail(view, id) {
   $$('[data-adj]', view).forEach((b) => b.onclick = () => batchAction('adjust', i, batch(b.dataset.adj)));
   $$('[data-disp]', view).forEach((b) => b.onclick = () => batchAction('dispose', i, batch(b.dataset.disp)));
   $$('[data-ret]', view).forEach((b) => b.onclick = () => batchAction('return', i, batch(b.dataset.ret)));
-  $('#csv').onclick = () => exportMovements(d.movements, `ihc-stock-card-${i.code}-${today()}.csv`);
+  $('#csv').onclick = () => exportMovements(d.movements, `ihc-stock-card-${i.code}-${today()}.xlsx`, `Stock card — ${i.name}${i.strength ? ' ' + i.strength : ''} (${i.code})`);
 }
 
 function batchAction(kind, item, b) {
@@ -861,15 +863,16 @@ function movementTable(rows, { showItem = true } = {}) {
       <td class="small muted">${m.by_user || ''}<div>${fmtDateTime(m.created_at)}</div></td></tr>`)}
     </tbody></table></div>`;
 }
-function exportMovements(rows, filename) {
-  downloadCSV(filename, ['Date', 'Type', 'Item code', 'Item', 'Batch', 'Expiry', 'Quantity', 'Unit', 'Balance after', 'Department', 'Supplier', 'Reference', 'Reason', 'Note', 'Entered by', 'Entered at'],
-    rows.map((m) => [m.movement_date, TYPE_LABEL[m.type], m.code, m.item, m.batch_no, m.expiry_date, m.qty, m.unit, m.balance_after, m.department, m.supplier, m.reference, m.reason, m.note, m.by_user, fmtDateTime(m.created_at)]));
+function exportMovements(rows, filename, title = 'Stock transactions', period = '') {
+  downloadExcel(filename, ['Date', 'Type', 'Item code', 'Item', 'Batch', 'Expiry', 'Quantity', 'Unit', 'Balance after', 'Department', 'Supplier', 'Reference', 'Reason', 'Note', 'Entered by', 'Entered at'],
+    rows.map((m) => [m.movement_date, TYPE_LABEL[m.type], m.code, m.item, m.batch_no, m.expiry_date, m.qty, m.unit, m.balance_after, m.department, m.supplier, m.reference, m.reason, m.note, m.by_user, fmtDateTime(m.created_at)]),
+    { title, period, tint: (r) => (r[1] === 'Disposed' ? 'bad' : r[1] === 'Adjusted' ? 'warn' : null) });
 }
 
 PAGES.movements = async (view, { query }) => {
   const meta = await loadMeta();
   view.innerHTML = html`
-    <div class="page-head"><h1>Transactions</h1><div class="spacer"></div><div class="btn-row"><button class="btn" id="csv">Export CSV</button><button class="btn" data-print>Print</button></div></div>
+    <div class="page-head"><h1>Transactions</h1><div class="spacer"></div><div class="btn-row"><button class="btn" id="csv">Export Excel</button><button class="btn" data-print>Print</button></div></div>
     <div class="panel"><div class="panel-head"><form class="filters" id="flt">
       <div><label>From</label><input type="date" name="from" value="${query.get('from') || addDays(today(), -30)}"></div>
       <div><label>To</label><input type="date" name="to" value="${query.get('to') || today()}"></div>
@@ -885,7 +888,7 @@ PAGES.movements = async (view, { query }) => {
     $('#out').innerHTML = html`${printHeader('Stock transactions', `${fmtDate(f.from)} – ${fmtDate(f.to)}`)}<div class="panel-body small muted no-print">${rows.length} transaction${rows.length === 1 ? '' : 's'}${rows.length >= 500 ? ' (showing latest 500 — narrow the dates to see more)' : ''}</div>${movementTable(rows)}`.s;
   };
   $('#flt').onchange = load;
-  $('#csv').onclick = () => exportMovements(rows, `ihc-transactions-${today()}.csv`);
+  $('#csv').onclick = () => { const f = formData($('#flt')); exportMovements(rows, `ihc-transactions-${f.from}-to-${f.to}.xlsx`, 'Stock transactions', `${fmtDate(f.from)} – ${fmtDate(f.to)}`); };
   await load();
 };
 
@@ -899,7 +902,7 @@ PAGES.assets = async (view, { id, query }) => {
   const meta = await loadMeta();
   view.innerHTML = html`
     <div class="page-head"><div><h1>Equipment register</h1><div class="muted small">Medical equipment, devices and furniture with asset tags, location, service and repair history</div></div><div class="spacer"></div>
-      <div class="btn-row"><button class="btn" id="csv">Export CSV</button><button class="btn" data-print>Print</button>${can('storekeeper') ? html`<button class="btn primary" id="add">+ Register equipment</button>` : ''}</div></div>
+      <div class="btn-row"><button class="btn" id="csv">Export Excel</button><button class="btn" data-print>Print</button>${can('storekeeper') ? html`<button class="btn primary" id="add">+ Register equipment</button>` : ''}</div></div>
     <div class="panel"><div class="panel-head"><form class="filters" id="flt">
       <div class="grow"><label>Search</label><input name="q" placeholder="Name, tag, serial or model"></div>
       <div><label>Status</label><select name="status"><option value="">All</option>${Object.entries(ASSET_STATUS).map(([k, [l]]) => html`<option value="${k}" ${query.get('status') === k ? raw('selected') : ''}>${l}</option>`)}</select></div>
@@ -929,9 +932,10 @@ PAGES.assets = async (view, { id, query }) => {
   $('#flt').oninput = (e) => { if (e.target.name === 'q') { clearTimeout(tmr); tmr = setTimeout(load, 250); } };
   $('#flt').onchange = (e) => { if (e.target.name !== 'q') load(); };
   $('#add')?.addEventListener('click', () => assetForm(null, (r) => { location.hash = '#/assets/' + r.id; }));
-  $('#csv').onclick = () => downloadCSV(`ihc-equipment-${today()}.csv`,
+  $('#csv').onclick = () => downloadExcel(`ihc-equipment-${today()}.xlsx`,
     ['Asset tag', 'Name', 'Category', 'Manufacturer', 'Model', 'Serial no.', 'Department', 'Location', 'Status', 'Condition', 'Purchase date', 'Purchase cost', 'Supplier', 'Warranty until', 'Last service', 'Next service', 'Notes'],
-    rows.map((a) => [a.asset_tag, a.name, a.category, a.manufacturer, a.model, a.serial_no, a.department, a.location, ASSET_STATUS[a.status]?.[0], a.condition, a.purchase_date, a.purchase_cost, a.supplier, a.warranty_until, a.last_service_date, a.next_service_date, a.notes]));
+    rows.map((a) => [a.asset_tag, a.name, a.category, a.manufacturer, a.model, a.serial_no, a.department, a.location, ASSET_STATUS[a.status]?.[0], a.condition, a.purchase_date, a.purchase_cost, a.supplier, a.warranty_until, a.last_service_date, a.next_service_date, a.notes]),
+    { title: 'Equipment register', period: `As of ${fmtDate(today())}`, totals: ['Purchase cost'], tint: (r) => (/repair|Out of order/i.test(r[8]) ? 'warn' : r[8] === 'Condemned' ? 'bad' : null) });
   await load();
 };
 
@@ -1018,7 +1022,7 @@ PAGES.reports = async (view, { query }) => {
   const tabs = { stock: 'Stock on hand', consumption: 'Consumption', expiry: 'Expiry', reorder: 'Reorder list' };
   let tab = tabs[query.get('tab')] ? query.get('tab') : 'stock';
   view.innerHTML = html`
-    <div class="page-head"><h1>Reports</h1><div class="spacer"></div><div class="btn-row"><button class="btn" id="csv">Export CSV (Excel)</button><button class="btn" data-print>Print / save as PDF</button></div></div>
+    <div class="page-head"><h1>Reports</h1><div class="spacer"></div><div class="btn-row"><button class="btn" id="csv">Export Excel</button><button class="btn" data-print>Print / save as PDF</button></div></div>
     <div class="tabs no-print" id="tabs" style="margin-bottom:14px">${Object.entries(tabs).map(([k, l]) => html`<button data-t="${k}">${l}</button>`)}</div>
     <div class="panel"><div class="panel-head" id="flt"></div><div id="out"></div></div>`.s;
   let exportFn = () => {};
@@ -1044,9 +1048,10 @@ PAGES.reports = async (view, { query }) => {
         </tbody>${tab === 'stock' ? html`<tfoot><tr><td colspan="9" class="num">Total value: ${fmtMoney(total)}</td></tr></tfoot>` : ''}</table></div>
         ${tab === 'reorder' ? html`<div class="panel-body small muted">Suggested order = 2 × reorder level − usable stock. Adjust to your supply cycle.</div>` : ''}`
         : html`<div class="empty">${tab === 'reorder' ? 'Nothing needs reordering.' : 'No items.'}</div>`}`.s;
-      exportFn = () => downloadCSV(`ihc-${tab}-${today()}.csv`,
-        ['Code', 'Item', 'Strength', 'Category', 'Type', 'Unit', 'Usable stock', 'Expired stock', 'Reorder level', 'Next expiry', 'Value (MVR)', ...(tab === 'reorder' ? ['Suggested order'] : [])],
-        rows.map((i) => [i.code, i.name, i.strength, i.category, KINDS[i.kind], i.unit, i.usable_stock, i.expired_stock, i.reorder_level, i.next_expiry, i.stock_value.toFixed(2), ...(tab === 'reorder' ? [Math.max(0, i.reorder_level * 2 - i.usable_stock)] : [])]));
+      exportFn = () => downloadExcel(`ihc-${tab === 'stock' ? 'stock-on-hand' : 'reorder-list'}-${today()}.xlsx`,
+        ['Code', 'Item', 'Strength', 'Category', 'Type', 'Unit', 'Usable stock', 'Expired stock', 'Reorder level', 'Next expiry', 'Value (MVR)', 'Status', ...(tab === 'reorder' ? ['Suggested order'] : [])],
+        rows.map((i) => [i.code, i.name, i.strength, i.category, KINDS[i.kind], i.unit, i.usable_stock, i.expired_stock, i.reorder_level, i.next_expiry, Number(i.stock_value.toFixed(2)), stockStatus(i), ...(tab === 'reorder' ? [Math.max(0, i.reorder_level * 2 - i.usable_stock)] : [])]),
+        { title: title + (kind ? ' – ' + KINDS[kind] : ''), period: `As of ${fmtDate(today())}`, totals: ['Value (MVR)'], tint: statusTint(11) });
     } else if (tab === 'consumption') {
       if (flt.dataset.t !== tab) flt.innerHTML = html`<form class="filters">
         <div><label>From</label><input type="date" name="from" value="${firstOfMonth()}"></div>
@@ -1063,8 +1068,9 @@ PAGES.reports = async (view, { query }) => {
           </tbody></table></div>` : html`<div class="empty">No issues in this period.</div>`}
         ${r.by_department.length ? html`<div class="panel-body"><h3>By department</h3></div><div class="table-wrap"><table><thead><tr><th>Department</th><th class="num">Different items</th><th class="num">Issue lines</th></tr></thead><tbody>
           ${r.by_department.map((d) => html`<tr><td>${d.department}</td><td class="num">${d.items}</td><td class="num">${d.issues}</td></tr>`)}</tbody></table></div>` : ''}`.s;
-      exportFn = () => downloadCSV(`ihc-consumption-${r.from}-to-${r.to}.csv`, ['Code', 'Item', 'Category', 'Issued', 'Returned', 'Net used', 'Unit', 'Number of issues'],
-        r.by_item.map((i) => [i.code, i.name, i.category, i.issued, i.returned, i.net, i.unit, i.issue_count]));
+      exportFn = () => downloadExcel(`ihc-consumption-${r.from}-to-${r.to}.xlsx`, ['Code', 'Item', 'Category', 'Issued', 'Returned', 'Net used', 'Unit', 'Number of issues'],
+        r.by_item.map((i) => [i.code, i.name, i.category, i.issued, i.returned, i.net, i.unit, i.issue_count]),
+        { title: 'Consumption report' + (dept ? ' – ' + dept.name : '') + (f.kind ? ' – ' + KINDS[f.kind] : ''), period: `${fmtDate(r.from)} – ${fmtDate(r.to)}`, totals: ['Number of issues'] });
     } else if (tab === 'expiry') {
       if (flt.dataset.t !== tab) flt.innerHTML = html`<form class="filters"><div><label>Show batches expiring within</label><select name="days">
         ${[30, 60, 90, 180, 365].map((n) => html`<option value="${n}" ${String(n) === String(S.settings.expiry_warning_days || 90) ? raw('selected') : ''}>${n} days</option>`)}</select></div></form>`.s;
@@ -1078,8 +1084,9 @@ PAGES.reports = async (view, { query }) => {
           </tbody><tfoot><tr><td colspan="9" class="num">Value at risk: ${fmtMoney(value)}</td></tr></tfoot></table></div>`
         : html`<div class="empty">No batches expiring within ${days} days.</div>`}`.s;
       $$('[data-href]', out).forEach((tr) => tr.onclick = () => { location.hash = tr.dataset.href; });
-      exportFn = () => downloadCSV(`ihc-expiry-${today()}.csv`, ['Code', 'Item', 'Category', 'Batch', 'Expiry', 'Days left', 'Qty', 'Unit', 'Unit cost', 'Value (MVR)', 'Supplier'],
-        r.batches.map((b) => [b.code, b.name, b.category, b.batch_no, b.expiry_date, b.days_left, b.qty, b.unit, b.unit_cost, b.value.toFixed(2), b.supplier]));
+      exportFn = () => downloadExcel(`ihc-expiry-${today()}.xlsx`, ['Code', 'Item', 'Category', 'Batch', 'Expiry', 'Days left', 'Status', 'Qty', 'Unit', 'Unit cost (MVR)', 'Value (MVR)', 'Supplier'],
+        r.batches.map((b) => [b.code, b.name, b.category, b.batch_no, b.expiry_date, b.days_left, b.days_left < 0 ? 'Expired' : 'Expiring', b.qty, b.unit, b.unit_cost, Number(b.value.toFixed(2)), b.supplier]),
+        { title: 'Expiry report', period: `Expired and expiring within ${days} days, as of ${fmtDate(today())}`, totals: ['Value (MVR)'], tint: statusTint(6) });
     }
     flt.dataset.t = tab;
     $('form', flt).onchange = show;
