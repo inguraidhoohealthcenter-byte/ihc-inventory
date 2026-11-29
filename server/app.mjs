@@ -511,14 +511,17 @@ route('PUT', '/items/:id', async ({ user, body, params }) => {
 
 route('DELETE', '/items/:id', async ({ user, params }) => {
   need(user, 'admin');
+  // Permanent delete: the item, its batches and every transaction for it are removed.
   const id = intOrNull(params.id);
-  const used = await q1(`select count(*)::int as n from movements where item_id = $1`, [id]);
-  if (used.n > 0) {
-    await q(`update items set active = false, updated_at = now() where id = $1`, [id]);
-    return { ok: true, deactivated: true };
-  }
-  await q(`delete from items where id = $1`, [id]);
-  return { ok: true, deleted: true };
+  const r = await tx(async (t) => {
+    const item = await t.q1(`select id from items where id = $1`, [id]);
+    if (!item) fail(404, 'Item not found');
+    const m = await t.q(`delete from movements where item_id = $1 returning id`, [id]);
+    await t.q(`delete from batches where item_id = $1`, [id]);
+    await t.q(`delete from items where id = $1`, [id]);
+    return m.length;
+  });
+  return { ok: true, deleted: true, transactions_removed: r };
 });
 
 // ----- Stock transactions -----
