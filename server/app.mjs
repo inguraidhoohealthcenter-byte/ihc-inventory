@@ -977,8 +977,8 @@ async function checkRowKey(section, key) {
 }
 const cellValue = (v) => (v == null ? '' : String(v).replace(/\s+/g, ' ').trim().slice(0, 40));
 
-// Who is on leave on one day, from all duty rosters (for the dashboard)
-const ROSTER_LEAVE_TYPES = { AL: 'Annual Leave', SL: 'Sick Leave', ML: 'Maternity Leave', PL: 'Paternity Leave', FRL: 'Family Responsibility Leave', SPL: 'Special Leave' };
+// Who is on leave or off (OFF, OFF*, OFF©, OFF®) on one day, from all duty rosters (for the dashboard)
+const ROSTER_LEAVE_TYPES = { AL: 'Annual Leave', SL: 'Sick Leave', ML: 'Maternity Leave', PL: 'Paternity Leave', FRL: 'Family Responsibility Leave', SPL: 'Special Leave', OFF: 'Day off' };
 route('GET', '/roster-leave', async ({ user, url }) => {
   need(user, 'viewer');
   const date = dateOrNull(url.searchParams.get('date')) || todayMV();
