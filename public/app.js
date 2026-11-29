@@ -434,7 +434,8 @@ PAGES.dashboard = async (view) => {
       <a class="kpi ${t.expired_batches ? 'bad' : 'ok'}" href="#/reports?tab=expiry"><div class="label">Expired batches in stock</div><div class="value">${t.expired_batches}</div></a>
       <a class="kpi ${t.expiring_batches ? 'warn' : 'ok'}" href="#/reports?tab=expiry"><div class="label">Expiring in ${d.warn_days} days</div><div class="value">${t.expiring_batches}</div></a>
       <div class="kpi"><div class="label">Stock value</div><div class="value" style="font-size:1.25rem">${fmtMoney(t.stock_value)}</div></div>
-      <a class="kpi" href="#/movements"><div class="label">This month</div><div class="value" style="font-size:1.1rem">${t.receipts} received · ${t.issues} issued</div></a>
+      <a class="kpi" href="#/movements?type=receive&from=${today().slice(0, 8)}01"><div class="label">Received this month</div><div class="value">${fmtNum(t.receipts)}</div></a>
+      <a class="kpi" href="#/movements?type=issue&from=${today().slice(0, 8)}01"><div class="label">Issued this month</div><div class="value">${fmtNum(t.issues)}</div></a>
     </div>
     <div class="grid grid-2">
       <div class="panel">
@@ -876,7 +877,7 @@ PAGES.movements = async (view, { query }) => {
     <div class="panel"><div class="panel-head"><form class="filters" id="flt">
       <div><label>From</label><input type="date" name="from" value="${query.get('from') || addDays(today(), -30)}"></div>
       <div><label>To</label><input type="date" name="to" value="${query.get('to') || today()}"></div>
-      <div><label>Type</label><select name="type"><option value="">All</option>${Object.entries(TYPE_LABEL).map(([k, l]) => html`<option value="${k}">${l}</option>`)}</select></div>
+      <div><label>Type</label><select name="type"><option value="">All</option>${Object.entries(TYPE_LABEL).map(([k, l]) => html`<option value="${k}" ${query.get('type') === k ? raw('selected') : ''}>${l}</option>`)}</select></div>
       <div><label>Item type</label><select name="kind"><option value="">All</option>${Object.entries(KINDS).map(([k, l]) => html`<option value="${k}">${l}</option>`)}</select></div>
       <div><label>Department</label><select name="department_id">${options(meta.departments, null, { blank: 'All' })}</select></div>
     </form></div><div id="out"></div></div>`.s;
