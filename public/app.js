@@ -1737,10 +1737,12 @@ PAGES.roster = async (view, { id, query }) => {
 
 // Shift codes offered in the pick-list, per roster. Colours are only for the list.
 const SHIFT_COLORS = { M: '#a9d18e', E: '#9dc3e6', N: '#b4a7d6', F: '#f4b6c2', OFF: '#f4a582', AL: '#ffe699', SL: '#d5a6bd', ML: '#d5a6bd', ONCALL: '#f8cbad', PH: '#c9c9c9' };
+// Every roster uses the Nurses list. Drivers also get ONCALL, and CSO keeps F (Friday 14:00 - 22:00).
+const NURSES_LIST = ['M', 'E', 'N', 'M*', 'E*', 'N*', 'OFF', 'OFF©', 'OFF®', 'AL', 'SL'];
 const SHIFT_LISTS = {
-  hca: ['M', 'M*', 'E', 'E*', 'N', 'N*', 'OFF', 'OFF*', 'AL', 'SL', 'ONCALL'],
-  nurses: ['M', 'E', 'N', 'M*', 'E*', 'N*', 'OFF', 'OFF©', 'OFF®', 'AL', 'SL'],
-  doctors: ['M', 'E', 'F', 'N', 'OFF', 'AL', 'SL', 'ONCALL'],
+  hca: [...NURSES_LIST, 'ONCALL'],
+  nurses: NURSES_LIST,
+  doctors: ['M', 'E', 'F', 'N', 'M*', 'E*', 'N*', 'OFF', 'OFF©', 'OFF®', 'AL', 'SL'],
 };
 const shiftColor = (code) => SHIFT_COLORS[String(code).toUpperCase().replace(/[^A-Z]/g, '')] || '#e7e6e6';
 let closePicker = null;
