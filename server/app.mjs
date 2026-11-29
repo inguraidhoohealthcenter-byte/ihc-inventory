@@ -994,7 +994,16 @@ route('GET', '/roster-leave', async ({ user, url }) => {
     .map((r) => ({ roster: ROSTER_SECTIONS[r.section] || r.section, section: r.section, name: r.name, designation: r.designation, code: r.code }));
   const counts = {};
   for (const p of people) counts[p.code] = (counts[p.code] || 0) + 1;
-  return { date, types: ROSTER_LEAVE_TYPES, counts, people, total: people.length };
+  // Staff numbers for the dashboard: everyone active on a roster, and who works a shift that day
+  const staffTotal = (await q1(`select count(*)::int as n from roster_staff where active`)).n;
+  const duty = {};
+  for (const r of rows) {
+    const code = String(r.value || '').toUpperCase().replace(/[^A-Z]/g, '');
+    if (!code || ROSTER_LEAVE_TYPES[code] || code === 'ONCALL') continue;
+    duty[code] = (duty[code] || 0) + 1;
+  }
+  return { date, types: ROSTER_LEAVE_TYPES, counts, people, total: people.length,
+    staff_total: staffTotal, on_duty: Object.values(duty).reduce((a, n) => a + n, 0), duty_counts: duty };
 });
 
 route('GET', '/roster', async ({ user }) => {
