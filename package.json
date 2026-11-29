@@ -1,0 +1,17 @@
+{
+  "name": "ihc-inventory",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Inventory management for Inguraidhoo Health Center (medicines, consumables, equipment, lab and office supplies)",
+  "type": "module",
+  "scripts": {
+    "dev": "netlify dev",
+    "db:migrate:local": "netlify database migrations apply"
+  },
+  "engines": {
+    "node": ">=20.12.2"
+  },
+  "dependencies": {
+    "@netlify/database": "2.0.4"
+  }
+}
