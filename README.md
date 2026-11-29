@@ -39,6 +39,17 @@ Runs entirely on **Netlify**: static web pages + one Netlify Function (`/api`) +
 
 Optional: under *Domain management* in Netlify, rename the site to something like `ihc-inventory.netlify.app`.
 
+## Hosting on Cloudflare Pages (free, no monthly credits)
+
+The same code also runs on Cloudflare Pages (`functions/api/[[path]].js` is the Cloudflare adapter; `server/app.mjs` holds the shared API logic). Data stays in Supabase.
+
+1. In Cloudflare: **Workers & Pages → Create → Pages → Connect to Git**, choose this GitHub repository. Framework preset: **None**. Build command: `npm install`. Build output directory: `public`.
+2. Connect the database with **Hyperdrive** (recommended): **Storage & databases → Hyperdrive → Create**, paste the Supabase *Transaction pooler* connection string, and turn **caching off**. Then in the Pages project: **Settings → Bindings → Add → Hyperdrive**, variable name `HYPERDRIVE`.
+   (Alternative: add a secret variable `IHC_DB_URL` with the connection string instead.)
+3. Redeploy. The site is served at `https://<project>.pages.dev`.
+
+Passwords are stored with PBKDF2 (fast enough for Cloudflare's free plan). Accounts created earlier are upgraded automatically the next time each person signs in.
+
 ## Using a Supabase database (optional, saves Netlify credits)
 
 By default the app uses Netlify Database. To keep the data in a free Supabase project instead:
@@ -67,13 +78,15 @@ The schema switches off Supabase's public data API for these tables (row level s
 
 ```
 public/                     Web app (index.html, app.js, styles.css)
-netlify/functions/api.mjs   API: auth, items, stock, reports, equipment, users
+server/app.mjs              API logic: auth, items, stock, reports, equipment, users
+netlify/functions/api.mjs   Netlify adapter
+functions/api/[[path]].js   Cloudflare Pages adapter
 netlify/database/migrations Database schema (applied by Netlify on deploy)
 netlify.toml                Netlify settings and security headers
 ```
 
 ## Security notes
 
-- Passwords are hashed with scrypt. Five wrong passwords lock the account for 15 minutes, and an admin can unlock it.
+- Passwords are hashed with PBKDF2-SHA256 (older scrypt hashes are upgraded at sign-in). Five wrong passwords lock the account for 15 minutes, and an admin can unlock it.
 - Sign-in sessions last 7 days. Disabling a user or resetting their password signs them out everywhere.
 - Netlify **deploy previews** get a copy of the production data. Don't share preview links outside the team.
