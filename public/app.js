@@ -1256,10 +1256,10 @@ function rosterRows(d) {
   const extrasAfter = (des) => d.config.extras.filter((x) => (x.after || '') === des);
   for (const g of groups) {
     g.people.forEach((p, i) => rows.push({ kind: 'staff', key: 's' + p.id, name: p.name, designation: g.designation, groupStart: i === 0, groupSize: g.people.length, inactive: !p.active }));
-    extrasAfter(g.designation).forEach((x) => rows.push({ kind: 'extra', key: x.key, label: x.label }));
+    extrasAfter(g.designation).forEach((x) => rows.push({ kind: 'extra', key: x.key, label: x.label, after: x.after || '' }));
   }
   const placed = new Set(groups.map((g) => g.designation));
-  d.config.extras.filter((x) => !placed.has(x.after || '')).forEach((x) => rows.push({ kind: 'extra', key: x.key, label: x.label }));
+  d.config.extras.filter((x) => !placed.has(x.after || '')).forEach((x) => rows.push({ kind: 'extra', key: x.key, label: x.label, after: '' }));
   // label spans: an extra row with an empty label joins the one above
   let block = '';
   rows.forEach((r, i) => {
@@ -1314,8 +1314,8 @@ function rosterSheet(d, edit) {
                  <td class="r-name">${r.name}${r.inactive ? html` <span class="small muted">(left)</span>` : ''}${edit ? html`<button class="r-fill no-print" data-fill="${r.key}" title="Fill the whole week">⋯</button>` : ''}</td>`
           : r.labelSpan ? html`<td colspan="2" rowspan="${r.labelSpan}" class="r-xlabel">${r.label}${edit ? html`<button class="r-fill no-print" data-fill="${r.key}" title="Fill the whole week">⋯</button>` : ''}</td>` : ''}
         ${edit
-          ? d.days.map((day) => { const v = d.cells[r.key]?.[day] || ''; return html`<td class="r-in ${rosterClass(v)} ${dayIndex(day) === 5 ? 'r-fri' : ''}">${r.kind === 'staff' || r.oncall
-            ? html`<button type="button" class="r-cell" data-k="${r.key}" data-d="${day}" data-des="${r.designation || ''}" ${r.oncall ? raw('data-pick="names"') : ''} aria-label="${r.name || r.label || 'On call'} ${day}: ${v || 'empty'}">${v || '\u00a0'}</button>`
+          ? d.days.map((day) => { const v = d.cells[r.key]?.[day] || ''; return html`<td class="r-in ${rosterClass(v)} ${dayIndex(day) === 5 ? 'r-fri' : ''}">${r.kind === 'staff' || r.kind === 'extra'
+            ? html`<button type="button" class="r-cell" data-k="${r.key}" data-d="${day}" data-des="${r.designation || ''}" ${r.kind === 'extra' ? raw(`data-pick="${r.oncall ? 'oncall' : 'release'}" data-after="${esc(r.after)}"`) : ''} aria-label="${r.name || r.label || 'On call'} ${day}: ${v || 'empty'}">${v || '\u00a0'}</button>`
             : html`<input data-k="${r.key}" data-d="${day}" value="${v}" list="rcodes" maxlength="40" autocomplete="off" aria-label="${r.label || 'Row'} ${day}">`}</td>`; })
           : rosterCellsView(d, r)}
       </tr>`) : html`<tr><td colspan="9" class="empty">No staff on this roster yet.${edit ? ' Use “Staff list” to add people.' : ''}</td></tr>`}</tbody>
@@ -1392,12 +1392,18 @@ PAGES.roster = async (view, { id, query }) => {
 
   // ----- editing -----
   const cells = $$('[data-k]', view); // 7 per row, in row order
-  // On-call rows pick a person: the drivers on this roster (or everyone, if it has no drivers). First names, unless two share one.
+  // Extra rows pick a person. On-call rows: the drivers (or everyone, if the roster has no drivers).
+  // Break release rows: the group the row sits under (or everyone), then the shift, e.g. "Zidna - N".
   const pool = d.staff.filter((x) => x.active);
+  // Short name: first name, or the second name when the first is a very common one (Aminath Zidna → Zidna).
+  const COMMON_FIRST = /^(aminath|fathimath|aishath|mohamed|mohammed|muhammad|ahmed)$/i;
+  const GENERIC = /^(ali|abdul|abdulla|abdullah|ibrahim|hassan|hussain|mohamed|ahmed|adam|easa)$/i;
+  const shortOf = (n) => { const w = n.trim().split(/\s+/); return w.length > 1 && COMMON_FIRST.test(w[0]) && !GENERIC.test(w[1]) ? w[1] : w[0]; };
+  const namesOf = (people) => people.map((x) => (people.filter((y) => shortOf(y.name) === shortOf(x.name)).length > 1 ? x.name : shortOf(x.name)));
   const drivers = pool.filter((x) => /driver/i.test(x.designation));
-  const people = drivers.length ? drivers : pool;
-  const first = (n) => n.trim().split(/\s+/)[0];
-  const onCallNames = people.map((x) => (people.filter((y) => first(y.name) === first(x.name)).length > 1 ? x.name : first(x.name)));
+  const onCallNames = namesOf(drivers.length ? drivers : pool);
+  const releaseNames = (after) => { const g = pool.filter((x) => x.designation === after); return namesOf(g.length ? g : pool.filter((x) => !/driver/i.test(x.designation))); };
+  const RELEASE_SHIFTS = ['M', 'E', 'N'];
   const tdClass = (v, day) => `r-in ${rosterClass(v)} ${dayIndex(day) === 5 ? 'r-fri' : ''}`;
   const saveCell = async (el, value) => {
     const td = el.parentElement;
@@ -1422,13 +1428,14 @@ PAGES.roster = async (view, { id, query }) => {
   const moveFrom = (el, step) => { const next = cells[cells.indexOf(el) + step]; if (next) { next.focus(); next.select?.(); } };
   cells.forEach((el) => {
     if (el.tagName === 'BUTTON') {
-      const list = el.dataset.pick === 'names' ? onCallNames : null;
-      el.onclick = () => openShiftPicker(el, section, (v) => saveCell(el, v), '', list);
+      const list = el.dataset.pick === 'oncall' ? onCallNames : el.dataset.pick === 'release' ? releaseNames(el.dataset.after) : null;
+      const then = el.dataset.pick === 'release' ? RELEASE_SHIFTS : null;
+      el.onclick = () => openShiftPicker(el, section, (v) => saveCell(el, v), '', list, then);
       el.addEventListener('keydown', (e) => {
         const step = { ArrowDown: 7, ArrowUp: -7, ArrowRight: 1, ArrowLeft: -1 }[e.key];
         if (step) { e.preventDefault(); moveFrom(el, step); return; }
         if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); saveCell(el, ''); return; }
-        if (/^[a-z]$/i.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); openShiftPicker(el, section, (v) => saveCell(el, v), e.key, list); }
+        if (/^[a-z]$/i.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); openShiftPicker(el, section, (v) => saveCell(el, v), e.key, list, then); }
       });
       return;
     }
@@ -1474,7 +1481,7 @@ const SHIFT_LISTS = {
 };
 const shiftColor = (code) => SHIFT_COLORS[String(code).toUpperCase().replace(/[^A-Z]/g, '')] || '#e7e6e6';
 let closePicker = null;
-function openShiftPicker(anchor, section, onPick, typed = '', names = null) {
+function openShiftPicker(anchor, section, onPick, typed = '', names = null, thenShifts = null) {
   if (closePicker) closePicker();
   const current = anchor.textContent.trim();
   // ONCALL is only offered for drivers
@@ -1491,7 +1498,7 @@ function openShiftPicker(anchor, section, onPick, typed = '', names = null) {
   const top = window.innerHeight - r.bottom > h + 8 || r.top < h ? r.bottom + 2 : r.top - h - 2;
   box.style.top = Math.max(4, top) + 'px';
   box.style.left = Math.min(window.innerWidth - box.offsetWidth - 4, Math.max(4, r.left)) + 'px';
-  const opts = $$('.sp-opt', box);
+  let opts = $$('.sp-opt', box);
   const close = (refocus = true) => {
     box.remove(); document.removeEventListener('mousedown', outside, true); window.removeEventListener('scroll', onScroll, true); window.removeEventListener('resize', onScroll);
     closePicker = null; if (refocus) anchor.focus();
@@ -1503,14 +1510,22 @@ function openShiftPicker(anchor, section, onPick, typed = '', names = null) {
   window.addEventListener('scroll', onScroll, true);
   window.addEventListener('resize', onScroll);
   const pick = (v) => { close(); onPick(v); };
-  opts.forEach((o) => o.onclick = () => {
-    if (o.dataset.other === undefined) return pick(o.dataset.v);
+  const wire = () => opts.forEach((o) => o.onclick = () => {
+    if (o.dataset.other === undefined) {
+      const v = o.dataset.v;
+      if (!thenShifts || !v || o.dataset.final !== undefined) return pick(v);
+      // second step: which shift is this person covering?
+      box.innerHTML = html`<div class="sp-head">${v} —</div>${thenShifts.map((sh) => html`<button type="button" class="sp-opt" data-final data-v="${v} - ${sh}" style="background:${shiftColor(sh)}">${v} - ${sh}</button>`)}<button type="button" class="sp-opt" data-final data-v="${v}">${v} only</button>`.s;
+      opts = $$('.sp-opt', box); wire(); opts[0].focus();
+      return;
+    }
     box.innerHTML = html`<input class="sp-input" maxlength="40" value="${current}" placeholder="Type shift"><button type="button" class="sp-opt sp-ok">OK</button>`.s;
     const inp = $('.sp-input', box);
     inp.focus(); inp.select();
     inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); pick(inp.value); } if (e.key === 'Escape') close(); };
     $('.sp-ok', box).onclick = () => pick(inp.value);
   });
+  wire();
   box.addEventListener('keydown', (e) => {
     const i = opts.indexOf(document.activeElement);
     if (e.key === 'Escape') { e.preventDefault(); close(); }

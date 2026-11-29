@@ -244,6 +244,7 @@ table.roster.editing button.r-cell:focus-visible { outline: 2px solid var(--bran
 .shift-picker .sp-clear { color: var(--muted); }
 .shift-picker .sp-other { font-weight: 500; font-size: .8rem; color: var(--muted); }
 .shift-picker .sp-input { width: 110px; margin: 6px; padding: 5px 7px; }
+.shift-picker .sp-head { padding: 5px 10px; font-size: .75rem; color: var(--muted); text-align: center; border-bottom: 1px solid rgba(0,0,0,.15); }
 .roster-legend { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; margin: 16px 0 6px; }
 .roster-legend table { width: auto; min-width: 200px; border: 1.5px solid #333; }
 .roster-legend th, .roster-legend td { border: 1px solid #777; padding: 2px 10px; text-align: center; font-size: .72rem; text-transform: none; letter-spacing: 0; color: #111; position: static; }
