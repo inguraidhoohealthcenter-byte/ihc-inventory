@@ -333,7 +333,8 @@ const NAV = [
   ] },
   { group: 'Equipment', items: [['assets', '⚙', 'Equipment register', 'viewer']] },
   { group: 'Duty roster', items: [
-    ['roster/hca', '◷', 'Health Care Attendants & Drivers', 'viewer'],
+    ['roster/hca', '◷', 'Health Care Attendants', 'viewer'],
+    ['roster/drivers', '◷', 'Drivers', 'viewer'],
     ['roster/nurses', '◷', 'Nurses', 'viewer'],
     ['roster/doctors', '◷', 'CSO', 'viewer'],
   ] },
@@ -1226,7 +1227,7 @@ function userForm(u) {
 // ---------------------------------------------------------------------------
 // Duty roster
 // ---------------------------------------------------------------------------
-const ROSTERS = { hca: 'Health Care Attendants & Drivers', nurses: 'Nurses', doctors: 'CSO' };
+const ROSTERS = { hca: 'Health Care Attendants', drivers: 'Drivers', nurses: 'Nurses', doctors: 'CSO' };
 const ROSTER_CODES = ['M', 'E', 'N', 'F', 'OFF', 'AL', 'SL', 'ONCALL', 'M*', 'E*', 'N*', 'OFF*', 'OFF©', 'OFF®', 'PH'];
 const LEAVE_NAMES = { AL: 'ANNUAL LEAVE', SL: 'SICK LEAVE', ML: 'MATERNITY LEAVE', PL: 'PATERNITY LEAVE', FRL: 'FAMILY RESPONSIBILITY LEAVE', SPL: 'SPECIAL LEAVE' };
 const DOW = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -1738,7 +1739,8 @@ PAGES.roster = async (view, { id, query }) => {
 // Shift codes offered in the pick-list, per roster. Colours are only for the list.
 const SHIFT_COLORS = { M: '#a9d18e', E: '#9dc3e6', N: '#b4a7d6', F: '#f4b6c2', OFF: '#f4a582', AL: '#ffe699', SL: '#d5a6bd', ML: '#d5a6bd', ONCALL: '#f8cbad', PH: '#c9c9c9' };
 const SHIFT_LISTS = {
-  hca: ['M', 'E', 'N', 'OFF', 'OFF*', 'AL', 'SL', 'ONCALL'],
+  hca: ['M', 'M*', 'E', 'E*', 'N', 'N*', 'OFF', 'OFF*', 'AL', 'SL'],
+  drivers: ['M', 'E', 'N', 'OFF', 'AL', 'SL', 'ONCALL'],
   nurses: ['M', 'E', 'N', 'M*', 'E*', 'N*', 'OFF', 'OFF©', 'OFF®', 'AL', 'SL'],
   doctors: ['M', 'E', 'F', 'N', 'OFF', 'AL', 'SL', 'ONCALL'],
 };
