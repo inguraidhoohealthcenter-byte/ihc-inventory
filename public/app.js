@@ -426,8 +426,31 @@ function printHeader(title, sub = '') {
 // ---------------------------------------------------------------------------
 // Dashboard
 // ---------------------------------------------------------------------------
+// Duty roster leave for one day, by leave type (opened from the dashboard box)
+async function leaveModal(date) {
+  const m = modal('Staff on leave', html`<div class="leave-nav"><button class="btn small" data-day="-1">‹ Previous day</button>
+      <input type="date" id="lvDate" value="${date}"><button class="btn small" data-day="1">Next day ›</button><button class="btn small" data-day="0">Today</button></div>
+    <div id="lvBody"><div class="muted">Loading…</div></div>`, { wide: true });
+  const load = async (day) => {
+    $('#lvDate', m.el).value = day;
+    const body = $('#lvBody', m.el);
+    try {
+      const r = await GET(`/roster-leave?date=${day}`);
+      const order = Object.keys(r.types).filter((c) => r.counts[c]);
+      body.innerHTML = html`<p><strong>${r.total}</strong> ${r.total === 1 ? 'person is' : 'people are'} on leave on ${fmtDate(day)}.</p>
+        <div class="leave-types">${Object.keys(r.types).map((c) => html`<div class="leave-type ${r.counts[c] ? 'has' : ''}"><div class="lt-code">${c}</div><div class="lt-name">${r.types[c]}</div><div class="lt-n">${r.counts[c] || 0}</div></div>`)}</div>
+        ${order.length ? html`<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Leave type</th><th>Name</th><th>Designation</th><th>Roster</th></tr></thead><tbody>
+          ${order.flatMap((c) => r.people.filter((p) => p.code === c).map((p) => html`<tr class="clickable" data-href="#/roster/${p.section}?week=${day}"><td><strong>${c}</strong> <span class="muted small">${r.types[c]}</span></td><td>${p.name}</td><td>${p.designation || ''}</td><td>${p.roster}</td></tr>`))}
+          </tbody></table></div>` : html`<div class="empty">Nobody is on leave on this day.</div>`}`.s;
+      $$('[data-href]', body).forEach((tr) => tr.onclick = () => { m.close(); location.hash = tr.dataset.href; });
+    } catch (e) { body.innerHTML = html`<div class="err">${e.message}</div>`.s; }
+  };
+  $$('[data-day]', m.el).forEach((b) => b.onclick = () => load(+b.dataset.day ? addDays($('#lvDate', m.el).value || today(), +b.dataset.day) : today()));
+  $('#lvDate', m.el).onchange = (e) => e.target.value && load(e.target.value);
+  load(date);
+}
 PAGES.dashboard = async (view) => {
-  const d = await GET('/dashboard');
+  const [d, lv] = await Promise.all([GET('/dashboard'), GET('/roster-leave').catch(() => null)]);
   const t = d.totals;
   const expired = d.expiring.filter((e) => e.days_left < 0);
   const soon = d.expiring.filter((e) => e.days_left >= 0);
@@ -444,6 +467,8 @@ PAGES.dashboard = async (view) => {
       <div class="kpi"><div class="label">Stock value</div><div class="value" style="font-size:1.25rem">${fmtMoney(t.stock_value)}</div></div>
       <a class="kpi" href="#/movements?type=receive&from=${today().slice(0, 8)}01"><div class="label">Received this month</div><div class="value">${fmtNum(t.receipts)}</div></a>
       <a class="kpi" href="#/movements?type=issue&from=${today().slice(0, 8)}01"><div class="label">Issued this month</div><div class="value">${fmtNum(t.issues)}</div></a>
+      ${lv ? html`<button type="button" class="kpi kpi-btn ${lv.total ? 'warn' : ''}" id="leaveKpi"><div class="label">Duty roster · on leave today</div><div class="value">${lv.total}</div>
+        <div class="small kpi-sub">${lv.total ? Object.entries(lv.counts).map(([c, n]) => `${c} ${n}`).join(' · ') : 'Nobody on leave'}</div></button>` : ''}
     </div>
     <div class="grid grid-2">
       <div class="panel">
@@ -481,6 +506,7 @@ PAGES.dashboard = async (view) => {
       </div>
     </div>`.s;
   $$('[data-href]', view).forEach((tr) => tr.onclick = () => { location.hash = tr.dataset.href; });
+  if ($('#leaveKpi', view)) $('#leaveKpi', view).onclick = () => leaveModal(today());
 };
 
 // ---------------------------------------------------------------------------
