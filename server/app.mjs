@@ -908,7 +908,7 @@ route('POST', '/assets/:id/log', async ({ user, body, params }) => {
 });
 
 // ----- Duty rosters -----
-const ROSTER_SECTIONS = { hca: 'Health Care Attendants & Drivers', nurses: 'Nurses', doctors: 'CSO' };
+const ROSTER_SECTIONS = { hca: 'Health Care Attendants', drivers: 'Drivers', nurses: 'Nurses', doctors: 'CSO' };
 const SIGS = (a, b, c) => [
   { label: 'Prepared By', name: a[0], title: a[1] },
   { label: 'Checked By', name: b[0], title: b[1] },
@@ -917,16 +917,29 @@ const SIGS = (a, b, c) => [
 const DOCTOR_LEGEND = { title: 'Doctors Duty', lines: ['M - Morning (08:00 - 16:00)', 'E - Evening (16:00 - 00:00)', 'F - Friday (14:00 - 22:00)'] };
 const ROSTER_DEFAULTS = {
   hca: {
-    title: 'HEALTH CARE ATTENDANTS & DRIVERS DUTY ROSTER',
+    title: 'HEALTH CARE ATTENDANTS DUTY ROSTER',
     extras: [
       { key: 'xbr1', label: 'BREAK RELEASE', after: 'Health Care Attendants' },
       { key: 'xbr2', label: '', after: 'Health Care Attendants' },
-      { key: 'xoc1', label: 'ONCALL  16:00 - 08:00', after: 'Drivers' },
-      { key: 'xoc2', label: 'ONCALL  00:00 - 08:00', after: 'Drivers' },
     ],
     legend: [
-      DOCTOR_LEGEND,
       { title: 'Translator/Receptionist/ASCO / Attendants', lines: ['M - Morning (08:00 - 16:00)', 'E - Evening (16:00 - 00:00)', 'N - Night (00:00 - 08:00)'] },
+    ],
+    count_rows: [
+      { code: 'M, M*', label: 'M & M* (08:00 – 16:00)' },
+      { code: 'E, E*', label: 'E & E* (16:00 – 00:00)' },
+      { code: 'N, N*', label: 'N & N* (00:00 – 08:00)' },
+    ],
+    signatures: SIGS(['Yasmeen Abdul Gadir', 'Health Care Administration Officer'], ['Aminath Nasha', 'Principal Health Care Administration Officer'], ['Aminath Nasha', 'Principal Health Care Administration Officer']),
+    note: '',
+  },
+  drivers: {
+    title: 'DRIVERS DUTY ROSTER',
+    extras: [
+      { key: 'xoc1', label: 'ONCALL  16:00 - 08:00', after: '' },
+      { key: 'xoc2', label: 'ONCALL  00:00 - 08:00', after: '' },
+    ],
+    legend: [
       { title: 'Driver', lines: ['M - Morning (08:00 - 16:00)', 'E - Evening (16:00 - 00:00)', 'N - Night (00:00 - 08:00)', 'HOLIDAY ONCALL: 24HRS'] },
     ],
     signatures: SIGS(['Yasmeen Abdul Gadir', 'Health Care Administration Officer'], ['Aminath Nasha', 'Principal Health Care Administration Officer'], ['Aminath Nasha', 'Principal Health Care Administration Officer']),
