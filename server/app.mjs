@@ -917,7 +917,7 @@ const SIGS = (a, b, c) => [
 const DOCTOR_LEGEND = { title: 'Doctors Duty', lines: ['M - Morning (08:00 - 16:00)', 'E - Evening (16:00 - 00:00)', 'F - Friday (14:00 - 22:00)'] };
 const ROSTER_DEFAULTS = {
   hca: {
-    title: 'DUTY ROSTER - B',
+    title: 'HEALTH CARE ATTENDANTS & DRIVERS DUTY ROSTER',
     extras: [
       { key: 'xbr1', label: 'BREAK RELEASE', after: 'Health Care Attendants' },
       { key: 'xbr2', label: '', after: 'Health Care Attendants' },
@@ -933,7 +933,7 @@ const ROSTER_DEFAULTS = {
     note: '',
   },
   nurses: {
-    title: 'DUTY ROSTER',
+    title: 'NURSES DUTY ROSTER',
     extras: [{ key: 'xbr1', label: 'BREAK RELEASE', after: '' }, { key: 'xbr2', label: '', after: '' }],
     legend: [{ title: 'Nurses Duty', lines: ['M - 08:00 - 16:00', 'E - 16:00 - 00:00', 'N - 00:00 - 08:00'] }],
     signatures: SIGS(['Aishath Zeena', 'Registered Nurse'], ['Yasmeen Abdul Gadir', 'Health Care Administration Officer'], ['Aminath Nasha', 'Principal Health Care Administration Officer']),
