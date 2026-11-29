@@ -4,7 +4,7 @@
 // auto-filter and landscape fit-to-width printing.
 
 const enc = new TextEncoder();
-const xmlEsc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+export const xmlEsc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
   // strip characters that are illegal in XML
   .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
 
@@ -23,7 +23,7 @@ function crc32(bytes) {
   for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
-function zip(files) {
+export function zip(files) {
   const parts = [];
   const central = [];
   let offset = 0;
@@ -111,7 +111,7 @@ function stylesXml() {
 }
 
 // ---------- Helpers ----------
-const colName = (i) => {
+export const colName = (i) => {
   let s = '';
   for (i++; i > 0; i = Math.floor((i - 1) / 26)) s = String.fromCharCode(65 + ((i - 1) % 26)) + s;
   return s;

@@ -1,6 +1,7 @@
 // Inguraidhoo Health Center – Inventory Management (front end)
 // Plain JavaScript, no build step. Talks to /api/* (Netlify Function).
 import { downloadXLSX } from './xlsx.js';
+import { downloadRosterXlsx, downloadRosterPdf } from './roster-export.js';
 
 // ---------------------------------------------------------------------------
 // Utilities
@@ -1327,26 +1328,47 @@ function rosterSheet(d, edit) {
   </div>`;
 }
 
-function exportRoster(d) {
+// The roster table as merged cells, used by the PDF and Excel downloads (same layout as on screen).
+function rosterModel(d) {
   const rows = rosterRows(d);
-  const headers = ['Designation', 'Name', ...d.days.map((day) => `${DOW[dayIndex(day)].slice(0, 3)} ${rosterHeadDate(day)}`)];
-  let lastDes = null;
-  const data = rows.map((r) => {
-    const vals = d.days.map((day) => d.cells[r.key]?.[day] || '');
+  const cells = [];
+  const add = (r, c, text, k, rs = 1, cs = 1) => cells.push({ r, c, rs, cs, text: String(text ?? ''), k });
+  add(0, 0, 'Designation', 'h', 2); add(0, 1, 'Name', 'h', 2);
+  d.days.forEach((day, i) => {
+    const k = dayIndex(day) === 5 ? 'hf' : 'h';
+    add(0, 2 + i, rosterHeadDate(day), k); add(1, 2 + i, DOW[dayIndex(day)], k);
+  });
+  rows.forEach((r, ri) => {
+    const R = ri + 2;
     if (r.kind === 'staff') {
-      const des = r.designation === lastDes ? '' : r.designation;
-      lastDes = r.designation;
-      return [des, r.name, ...vals];
+      if (r.groupStart) add(R, 0, r.designation, 'des', r.groupSize);
+      add(R, 1, r.name + (r.inactive ? ' (left)' : ''), 'name');
+    } else if (r.labelSpan) add(R, 0, r.label, 'xl', r.labelSpan, 2);
+    const vals = d.days.map((day) => d.cells[r.key]?.[day] || '');
+    for (let i = 0; i < 7;) {
+      const v = vals[i];
+      if (r.kind === 'staff' && isLeave(v)) {
+        let n = 1;
+        while (i + n < 7 && vals[i + n].trim().toUpperCase() === v.trim().toUpperCase()) n++;
+        if (n >= 3) { add(R, 2 + i, LEAVE_NAMES[v.trim().toUpperCase()], 'leave', 1, n); i += n; continue; }
+      }
+      const cls = rosterClass(v);
+      const k = r.kind === 'extra'
+        ? (r.oncall || cls === 'r-oncall' ? 'xoc' : cls === 'r-off' ? 'off' : 'x')
+        : cls === 'r-off' ? 'off' : cls === 'r-leave' ? 'leave' : cls === 'r-oncall' ? 'oc' : dayIndex(d.days[i]) === 5 ? 'cf' : 'c';
+      add(R, 2 + i, v, k);
+      i++;
     }
-    lastDes = null;
-    return [r.label || '', '', ...vals];
   });
-  downloadExcel(`ihc-roster-${d.section}-${d.week_start}.xlsx`, headers, data, {
-    title: d.config.title,
-    period: `Period: ${longDate(d.days[0])} to ${longDate(d.days[6])}`,
-    cellTint: (row, ci) => (ci < 2 ? null : rosterClass(row[ci]) === 'r-off' ? 'bad' : rosterClass(row[ci]) === 'r-leave' ? 'warn' : null),
-  });
+  return {
+    org: [(S.settings.center_name || '').toUpperCase(), (S.settings.center_address || '').toUpperCase()],
+    title: d.config.title, period: `Period: ${longDate(d.days[0])} to ${longDate(d.days[6])}`,
+    nrows: rows.length + 2, cells, legend: d.config.legend, note: d.config.note, sigs: d.config.signatures,
+  };
 }
+const rosterFile = (d, ext) => `ihc-roster-${d.section === 'doctors' ? 'cso' : d.section}-${d.week_start}.${ext}`;
+function exportRoster(d) { downloadRosterXlsx(rosterModel(d), rosterFile(d, 'xlsx'), `Roster ${d.week_start}`); }
+function exportRosterPdf(d) { downloadRosterPdf(rosterModel(d), rosterFile(d, 'pdf')); }
 
 PAGES.roster = async (view, { id, query }) => {
   const section = ROSTERS[id] ? id : 'hca';
@@ -1363,7 +1385,7 @@ PAGES.roster = async (view, { id, query }) => {
     <div class="page-head no-print"><div><h1>Duty roster</h1><div class="muted small">${d.name}</div></div><div class="spacer"></div>
       <div class="btn-row">
         ${canEdit ? (editing ? html`<a class="btn primary" href="${link({ edit: false })}">✓ Done editing</a>` : html`<a class="btn primary" href="${link({ edit: true })}">✎ Edit roster</a>`) : ''}
-        <button class="btn" id="xls">Export Excel</button><button class="btn" data-print>Print</button>
+        <button class="btn" id="pdf">Download PDF</button><button class="btn" id="xls">Export Excel</button><button class="btn" data-print>Print</button>
       </div></div>
     <div class="panel no-print" style="margin-bottom:14px"><div class="panel-head">
       <div class="tabs">${Object.entries(ROSTERS).map(([k, l]) => html`<button data-sec="${k}" class="${k === section ? 'active' : ''}">${l}</button>`)}</div>
@@ -1388,6 +1410,7 @@ PAGES.roster = async (view, { id, query }) => {
   $$('[data-sec]', view).forEach((b) => b.onclick = () => { location.hash = link({ section: b.dataset.sec }); });
   $('#wk', view).onchange = (e) => { if (e.target.value) location.hash = link({ week: e.target.value }); };
   $('#xls', view).onclick = () => exportRoster(d);
+  $('#pdf', view).onclick = () => exportRosterPdf(d);
   if (!editing) return;
 
   // ----- editing -----

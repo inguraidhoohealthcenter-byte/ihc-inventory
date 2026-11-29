@@ -8,3 +8,5 @@
   Cache-Control: public, max-age=0, must-revalidate
 /xlsx.js
   Cache-Control: public, max-age=0, must-revalidate
+/roster-export.js
+  Cache-Control: public, max-age=0, must-revalidate
