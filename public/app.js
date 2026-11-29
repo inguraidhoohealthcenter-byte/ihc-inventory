@@ -39,7 +39,8 @@ const fmtNum = (n, dp = 2) => {
 };
 const fmtMoney = (n) => 'MVR ' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Indian/Maldives' }).format(new Date());
-const addDays = (iso, n) => { const d = new Date(iso + 'T00:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+// Date-only arithmetic in UTC, so it gives the same answer in every time zone (Maldives is UTC+5).
+const addDays = (iso, n) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const firstOfMonth = () => today().slice(0, 8) + '01';
 
 const KINDS = { medicine: 'Medicines', consumable: 'Consumables', equipment: 'Equipment', lab: 'Lab supplies', office: 'Office & housekeeping' };
