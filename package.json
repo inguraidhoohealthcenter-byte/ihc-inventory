@@ -12,6 +12,7 @@
     "node": ">=20.12.2"
   },
   "dependencies": {
-    "@netlify/database": "2.0.4"
+    "@netlify/database": "2.0.4",
+    "pg": "8.23.1"
   }
 }
