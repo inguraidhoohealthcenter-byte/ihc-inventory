@@ -1298,12 +1298,22 @@ function rosterCellsView(d, r) {
 
 // Daily duty count: for each working shift (M, M*, E, N, ONCALL…), how many staff have it on each day.
 const COUNT_ORDER = ['M', 'E', 'N', 'F', 'ONCALL'];
+// Shift times come from the roster's shift list (Roster settings), lines like "M - 08:00 - 16:00" or "E - Evening (16:00 - 00:00)".
+function shiftTimes(d) {
+  const t = new Map();
+  for (const b of d.config.legend || []) for (const l of b.lines || []) {
+    const m = String(l).match(/^\s*([^\s-]+)\s*-\s*.*?(\d{1,2}[:.]\d{2})\s*[-–]\s*(\d{1,2}[:.]\d{2})/);
+    if (m && !t.has(m[1].toUpperCase())) t.set(m[1].toUpperCase(), `${m[2]} – ${m[3]}`);
+  }
+  return t;
+}
 function dailyCounts(d) {
+  const times = shiftTimes(d);
   const codes = new Set();
   for (const s of d.staff) for (const day of d.days) { const v = (d.cells['s' + s.id]?.[day] || '').trim(); if (isWorkShift(v)) codes.add(v); }
   const rank = (v) => { const i = COUNT_ORDER.indexOf(shiftBase(v)); return i >= 0 ? i : 40; };
   const count = (pred) => d.days.map((day) => d.staff.filter((s) => pred((d.cells['s' + s.id]?.[day] || '').trim())).length);
-  const rows = [...codes].sort((a, b) => rank(a) - rank(b) || a.length - b.length || a.localeCompare(b)).map((c) => ({ label: c, counts: count((v) => v === c) }));
+  const rows = [...codes].sort((a, b) => rank(a) - rank(b) || a.length - b.length || a.localeCompare(b)).map((c) => ({ label: times.has(c.toUpperCase()) ? `${c}  (${times.get(c.toUpperCase())})` : c, counts: count((v) => v === c) }));
   if (rows.length) rows.push({ label: 'Total on duty', counts: count(isWorkShift), total: true });
   return rows;
 }
@@ -1339,7 +1349,6 @@ function rosterSheet(d, edit) {
       <tbody id="dutyCount">${countRowsHtml(d)}</tbody>
     </table></div>
     <datalist id="rcodes">${ROSTER_CODES.map((x) => html`<option value="${x}">`)}</datalist>
-    ${c.legend.length ? html`<div class="roster-legend">${c.legend.map((b) => html`<table><thead><tr><th>${b.title}</th></tr></thead><tbody>${b.lines.map((l) => html`<tr><td>${l}</td></tr>`)}</tbody></table>`)}</div>` : ''}
     ${c.note ? html`<div class="roster-note">${c.note}</div>` : ''}
     <div class="roster-sigs">${c.signatures.map((g) => html`<div><div class="sig-line"></div><strong>${g.label}${g.label ? ':' : ''}</strong><div>${g.name}</div><div class="small">${g.title}</div></div>`)}</div>
   </div>`;
@@ -1387,7 +1396,7 @@ function rosterModel(d) {
   return {
     org: [(S.settings.center_name || '').toUpperCase(), (S.settings.center_address || '').toUpperCase()],
     title: d.config.title, period: `Period: ${longDate(d.days[0])} to ${longDate(d.days[6])}`,
-    nrows: rows.length + 2 + counts.length, cells, legend: d.config.legend, note: d.config.note, sigs: d.config.signatures,
+    nrows: rows.length + 2 + counts.length, cells, legend: [], note: d.config.note, sigs: d.config.signatures,
   };
 }
 const rosterFile = (d, ext) => `ihc-roster-${d.section === 'doctors' ? 'cso' : d.section}-${d.week_start}.${ext}`;
@@ -1799,8 +1808,8 @@ function rosterConfigModal(section, d) {
       <div class="table-wrap"><table class="staff-edit" id="xrows"><tbody>${c.extras.map(extraRow)}</tbody></table></div>
       <button class="btn small" id="addX" type="button" style="margin-top:6px">+ Add row</button>
       <div class="field-hint">Leave the name empty to join the row above (like the two Break Release lines).</div></div>
-    <div style="grid-column:1/-1"><label>Shift key boxes</label><textarea name="rlegend" rows="8">${legendText}</textarea>
-      <div class="field-hint">Start each box with “# Box title”, then one line per shift.</div></div>
+    <div style="grid-column:1/-1"><label>Shift times (shown in the Duty Count rows)</label><textarea name="rlegend" rows="8">${legendText}</textarea>
+      <div class="field-hint">One line per shift, like “M - 08:00 - 16:00” or “M* - 08:00 - 20:00”. Lines starting with # are headings and are ignored.</div></div>
     <div style="grid-column:1/-1"><label>Note under the roster (optional)</label><input name="rnote" value="${c.note || ''}" maxlength="500" placeholder="e.g. * = extended duty, © = compensatory off"></div>
     ${c.signatures.map((g, i) => html`<div style="grid-column:1/-1" class="sig-edit"><label>Signature ${i + 1}</label>
       <div class="sig-fields"><input data-sig="${i}" name="label" value="${g.label}" placeholder="Prepared By"><input data-sig="${i}" name="name" value="${g.name}" placeholder="Name"><input data-sig="${i}" name="title" value="${g.title}" placeholder="Job title"></div></div>`)}
