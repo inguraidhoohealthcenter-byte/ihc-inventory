@@ -331,7 +331,7 @@ const NAV = [
   ] },
   { group: 'Equipment', items: [['assets', '⚙', 'Equipment register', 'viewer']] },
   { group: 'Duty roster', items: [
-    ['roster/hca', '◷', 'Attendants & Drivers', 'viewer'],
+    ['roster/hca', '◷', 'Health Care Attendants & Drivers', 'viewer'],
     ['roster/nurses', '◷', 'Nurses', 'viewer'],
     ['roster/doctors', '◷', 'Doctors', 'viewer'],
   ] },
@@ -1224,7 +1224,7 @@ function userForm(u) {
 // ---------------------------------------------------------------------------
 // Duty roster
 // ---------------------------------------------------------------------------
-const ROSTERS = { hca: 'Attendants & Drivers', nurses: 'Nurses', doctors: 'Doctors' };
+const ROSTERS = { hca: 'Health Care Attendants & Drivers', nurses: 'Nurses', doctors: 'Doctors' };
 const ROSTER_CODES = ['M', 'E', 'N', 'F', 'OFF', 'AL', 'SL', 'ONCALL', 'M*', 'E*', 'N*', 'OFF*', 'OFF©', 'OFF®', 'PH'];
 const LEAVE_NAMES = { AL: 'ANNUAL LEAVE', SL: 'SICK LEAVE', ML: 'MATERNITY LEAVE', PL: 'PATERNITY LEAVE', FRL: 'FAMILY RESPONSIBILITY LEAVE', SPL: 'SPECIAL LEAVE' };
 const DOW = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
