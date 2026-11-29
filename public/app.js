@@ -449,28 +449,60 @@ async function leaveModal(date) {
   $('#lvDate', m.el).onchange = (e) => e.target.value && load(e.target.value);
   load(date);
 }
+// Small line icons for the dashboard (drawn here, no outside files)
+const ICON = {
+  staff: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9"/><path d="M16 3.1a4 4 0 0 1 0 7.8"/>',
+  duty: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="m9 16 2 2 4-4"/>',
+  box: '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
+  tool: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/>',
+  roster: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01"/>',
+  boxes: '<path d="M7 11 3 13v5l4 2 4-2v-5z"/><path d="m17 11-4 2v5l4 2 4-2v-5z"/><path d="m12 2-4 2v5l4 2 4-2V4z"/>',
+  monitor: '<rect x="2" y="3" width="15" height="12" rx="2"/><path d="M6 21h7M9.5 15v6"/><circle cx="19" cy="6" r="2.5"/>',
+  leave: '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>',
+  alert: '<path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3z"/><path d="M12 9v4M12 17h.01"/>',
+  ok: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+};
+const icon = (k) => raw(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg>`);
+
 PAGES.dashboard = async (view) => {
   const [d, lv] = await Promise.all([GET('/dashboard'), GET('/roster-leave').catch(() => null)]);
   const t = d.totals;
   const expired = d.expiring.filter((e) => e.days_left < 0);
   const soon = d.expiring.filter((e) => e.days_left >= 0);
+  const longDay = new Date(today() + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const dutySub = lv && lv.on_duty ? ['M', 'E', 'N', 'F'].filter((c) => lv.duty_counts[c]).map((c) => `${c} ${lv.duty_counts[c]}`).concat(
+    Object.keys(lv.duty_counts).filter((c) => !['M', 'E', 'N', 'F'].includes(c)).map((c) => `${c} ${lv.duty_counts[c]}`)).join(' · ') : '';
+  // Important notifications, most urgent first
+  const notes = [];
+  const note = (level, ic, text, href, id) => notes.push({ level, ic, text, href, id });
+  if (t.out_of_stock) note('bad', 'box', `${t.out_of_stock} item${t.out_of_stock === 1 ? ' is' : 's are'} out of stock`, '#/items?status=out');
+  if (t.expired_batches) note('bad', 'alert', `${t.expired_batches} expired batch${t.expired_batches === 1 ? '' : 'es'} still in stock`, '#/reports?tab=expiry');
+  if (t.low_stock) note('warn', 'box', `${t.low_stock} item${t.low_stock === 1 ? ' is' : 's are'} at or below the reorder level`, '#/items?status=low');
+  if (t.expiring_batches) note('warn', 'alert', `${t.expiring_batches} batch${t.expiring_batches === 1 ? '' : 'es'} expiring in the next ${d.warn_days} days`, '#/reports?tab=expiry');
+  if (d.assets.needs_attention) note('warn', 'tool', `${d.assets.needs_attention} equipment under repair or out of order`, '#/assets?status=under_repair');
+  if (d.assets.service_due) note('warn', 'tool', `${d.assets.service_due} equipment due for service in 30 days`, '#/assets?service_due=1');
+  if (lv && lv.total) note('info', 'leave', `${lv.total} staff on leave or off today — ${Object.entries(lv.counts).map(([c, n]) => `${c} ${n}`).join(' · ')}`, null, 'leaveNote');
   view.innerHTML = html`
-    <div class="page-head"><div><h1>Dashboard</h1><div class="muted small">${fmtDate(today())} · ${S.settings.center_name}</div></div>
+    <div class="page-head"><div><h1>Overview Dashboard</h1><div class="muted">${longDay} · ${S.settings.center_name}</div></div>
       <div class="spacer"></div>
       <div class="btn-row">${can('storekeeper') ? html`<a class="btn" href="#/receive">⤓ Receive stock</a>` : ''}${can('staff') ? html`<a class="btn primary" href="#/issue">⤒ Issue stock</a>` : ''}</div></div>
-    <div class="kpis">
-      <a class="kpi" href="#/items"><div class="label">Active items</div><div class="value">${fmtNum(t.items)}</div></a>
-      <a class="kpi ${t.out_of_stock ? 'bad' : 'ok'}" href="#/items?status=out"><div class="label">Out of stock</div><div class="value">${t.out_of_stock}</div></a>
-      <a class="kpi ${t.low_stock ? 'warn' : 'ok'}" href="#/items?status=low"><div class="label">At or below reorder level</div><div class="value">${t.low_stock}</div></a>
-      <a class="kpi ${t.expired_batches ? 'bad' : 'ok'}" href="#/reports?tab=expiry"><div class="label">Expired batches in stock</div><div class="value">${t.expired_batches}</div></a>
-      <a class="kpi ${t.expiring_batches ? 'warn' : 'ok'}" href="#/reports?tab=expiry"><div class="label">Expiring in ${d.warn_days} days</div><div class="value">${t.expiring_batches}</div></a>
-      <div class="kpi"><div class="label">Stock value</div><div class="value" style="font-size:1.25rem">${fmtMoney(t.stock_value)}</div></div>
-      <a class="kpi" href="#/movements?type=receive&from=${today().slice(0, 8)}01"><div class="label">Received this month</div><div class="value">${fmtNum(t.receipts)}</div></a>
-      <a class="kpi" href="#/movements?type=issue&from=${today().slice(0, 8)}01"><div class="label">Issued this month</div><div class="value">${fmtNum(t.issues)}</div></a>
-      ${lv ? html`<button type="button" class="kpi kpi-btn ${lv.total ? 'warn' : ''}" id="leaveKpi"><div class="label">Duty roster · on leave / off today</div><div class="value">${lv.total}</div>
-        <div class="small kpi-sub">${lv.total ? Object.entries(lv.counts).map(([c, n]) => `${c} ${n}`).join(' · ') : 'Nobody on leave or off'}</div></button>` : ''}
+    <div class="dash-stats">
+      <a class="dstat teal" href="#/roster/hca"><span class="dicon">${icon('staff')}</span><div class="dnum">${lv ? lv.staff_total : '–'}</div><div class="dlabel">Total Staff</div><div class="dsub">On the duty rosters</div></a>
+      <a class="dstat blue" href="#/roster/hca"><span class="dicon">${icon('duty')}</span><div class="dnum">${lv ? lv.on_duty : '–'}</div><div class="dlabel">On Duty Today</div><div class="dsub">${dutySub || 'No shifts entered for today'}</div></a>
+      <a class="dstat amber" href="#/items?status=low"><span class="dicon">${icon('box')}</span><div class="dnum">${t.low_stock}</div><div class="dlabel">Low Stock Items</div><div class="dsub">${t.out_of_stock ? `${t.out_of_stock} out of stock` : `${fmtNum(t.items)} active item${t.items === 1 ? '' : 's'}`}</div></a>
+      <a class="dstat violet" href="#/assets"><span class="dicon">${icon('tool')}</span><div class="dnum">${d.assets.total}</div><div class="dlabel">Registered Equipment</div><div class="dsub">${d.assets.needs_attention ? `${d.assets.needs_attention} need attention` : 'All working'}</div></a>
+      ${lv ? html`<button type="button" class="dstat rose" id="leaveKpi"><span class="dicon">${icon('leave')}</span><div class="dnum">${lv.total}</div><div class="dlabel">On Leave / Off Today</div><div class="dsub">${lv.total ? Object.entries(lv.counts).map(([c, n]) => `${c} ${n}`).join(' · ') : 'Nobody on leave or off'}</div></button>` : ''}
     </div>
-    <div class="grid grid-2">
+    <h2 class="dash-h">Main Modules</h2>
+    <div class="dash-mods">
+      <a class="dmod" href="#/roster/hca"><span class="dmicon teal">${icon('roster')}</span><strong>Roster</strong><span>Weekly duty</span></a>
+      <a class="dmod" href="#/items"><span class="dmicon amber">${icon('boxes')}</span><strong>Inventory</strong><span>Stock control</span></a>
+      <a class="dmod" href="#/assets"><span class="dmicon violet">${icon('monitor')}</span><strong>Equipment</strong><span>Asset register</span></a>
+    </div>
+    <h2 class="dash-h">Important Notifications</h2>
+    <div class="panel dash-notes">${notes.length ? notes.map((n) => html`<${raw(n.href ? 'a' : 'button type="button"')} class="dnote ${n.level}" ${n.href ? raw(`href="${n.href}"`) : ''} ${n.id ? raw(`id="${n.id}"`) : ''}><span class="dnicon">${icon(n.ic)}</span><span>${n.text}</span><span class="dngo">›</span></${raw(n.href ? 'a' : 'button')}>`)
+      : html`<div class="dnote ok"><span class="dnicon">${icon('ok')}</span><span>All clear — no stock, expiry or equipment alerts.</span></div>`}</div>
+    <div class="grid grid-2" style="margin-top:18px">
       <div class="panel">
         <div class="panel-head"><h2>Reorder needed</h2><span class="spacer"></span><a href="#/reports?tab=reorder" class="small">Reorder list →</a></div>
         ${d.low_stock.length ? html`<div class="table-wrap"><table><thead><tr><th>Item</th><th class="num">In stock</th><th class="num">Reorder at</th><th></th></tr></thead><tbody>
@@ -495,18 +527,18 @@ PAGES.dashboard = async (view) => {
           </tbody></table></div>` : html`<div class="empty">No transactions yet. Start by adding items and receiving stock.</div>`}
       </div>
       <div class="panel">
-        <div class="panel-head"><h2>Equipment</h2><span class="spacer"></span><a href="#/assets" class="small">Equipment register →</a></div>
-        <div class="panel-body">
-          <div class="kpis" style="margin:0">
-            <a class="kpi" href="#/assets"><div class="label">Registered</div><div class="value">${d.assets.total}</div></a>
-            <a class="kpi ${d.assets.needs_attention ? 'warn' : 'ok'}" href="#/assets?status=under_repair"><div class="label">Under repair / out of order</div><div class="value">${d.assets.needs_attention}</div></a>
-            <a class="kpi ${d.assets.service_due ? 'warn' : 'ok'}" href="#/assets?service_due=1"><div class="label">Service due (30 days)</div><div class="value">${d.assets.service_due}</div></a>
-          </div>
+        <div class="panel-head"><h2>This month</h2></div>
+        <div class="panel-body dash-month">
+          <a href="#/movements?type=receive&from=${today().slice(0, 8)}01"><span>Received</span><strong>${fmtNum(t.receipts)}</strong></a>
+          <a href="#/movements?type=issue&from=${today().slice(0, 8)}01"><span>Issued</span><strong>${fmtNum(t.issues)}</strong></a>
+          <div><span>Stock value</span><strong>${fmtMoney(t.stock_value)}</strong></div>
+          <a href="#/items"><span>Active items</span><strong>${fmtNum(t.items)}</strong></a>
         </div>
       </div>
     </div>`.s;
   $$('[data-href]', view).forEach((tr) => tr.onclick = () => { location.hash = tr.dataset.href; });
   if ($('#leaveKpi', view)) $('#leaveKpi', view).onclick = () => leaveModal(today());
+  if ($('#leaveNote', view)) $('#leaveNote', view).onclick = () => leaveModal(today());
 };
 
 // ---------------------------------------------------------------------------

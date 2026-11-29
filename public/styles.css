@@ -269,6 +269,48 @@ table.roster td.r-bad { box-shadow: inset 0 0 0 2px #d0021b; background-image: l
 .lt-code { font-weight: 800; }
 .lt-name { font-size: .78rem; color: var(--muted); }
 .lt-n { font-size: 1.4rem; font-weight: 700; }
+
+/* ---------- Overview dashboard ---------- */
+.dash-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 26px; }
+.dstat { display: block; text-align: left; font: inherit; color: var(--text, #17202a); border: 0; border-radius: 16px; padding: 18px 20px; cursor: pointer; transition: transform .12s, box-shadow .12s; }
+.dstat:hover { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(15, 40, 50, .08); text-decoration: none; }
+.dstat .dicon svg { width: 26px; height: 26px; }
+.dstat .dnum { font-size: 2.2rem; font-weight: 700; line-height: 1.1; margin-top: 10px; font-variant-numeric: tabular-nums; }
+.dstat .dlabel { font-size: .98rem; color: #3b4650; margin-top: 4px; }
+.dstat .dsub { font-size: .78rem; color: #6b7680; margin-top: 4px; }
+.dstat.teal { background: #e3efed; } .dstat.teal .dicon { color: #0f8a7e; }
+.dstat.blue { background: #e7eefb; } .dstat.blue .dicon { color: #3b82f6; }
+.dstat.amber { background: #fbf1e3; } .dstat.amber .dicon { color: #d99015; }
+.dstat.violet { background: #efeafb; } .dstat.violet .dicon { color: #8b5cf6; }
+.dstat.rose { background: #fbe9ec; } .dstat.rose .dicon { color: #e0526b; }
+.dash-h { font-size: 1.2rem; margin: 0 0 12px; }
+.dash-mods { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 26px; }
+.dmod { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 16px 12px; background: var(--panel, #fff); border: 1px solid var(--line); border-radius: 14px; color: inherit; transition: border-color .12s, box-shadow .12s; }
+.dmod:hover { border-color: var(--brand); box-shadow: 0 4px 14px rgba(15, 40, 50, .07); text-decoration: none; }
+.dmod strong { font-size: 1.15rem; margin-top: 4px; }
+.dmod span:last-child { font-size: .8rem; color: var(--muted); }
+.dmicon svg { width: 34px; height: 34px; }
+.dmicon.teal { color: #0f8a7e; } .dmicon.amber { color: #d99015; } .dmicon.violet { color: #8b5cf6; }
+.dash-notes { padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+.dnote { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-radius: 10px; color: inherit; font: inherit; text-align: left; border: 0; background: transparent; width: 100%; cursor: pointer; }
+.dnote:hover { background: #f4f7f8; text-decoration: none; }
+.dnote .dnicon { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; flex: none; }
+.dnote .dnicon svg { width: 18px; height: 18px; }
+.dnote .dngo { margin-left: auto; color: var(--muted); font-size: 1.3rem; }
+.dnote.bad .dnicon { background: #fde7e7; color: #c62828; }
+.dnote.warn .dnicon { background: #fdf1dc; color: #b9770e; }
+.dnote.info .dnicon { background: #fbe9ec; color: #e0526b; }
+.dnote.ok { cursor: default; } .dnote.ok .dnicon { background: #e3f3ec; color: #1e8a4f; }
+.dash-month { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.dash-month > * { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; color: inherit; }
+.dash-month span { font-size: .8rem; color: var(--muted); }
+.dash-month strong { font-size: 1.3rem; }
+@media (max-width: 640px) {
+  .dash-stats { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .dstat { padding: 14px; } .dstat .dnum { font-size: 1.7rem; margin-top: 6px; } .dstat .dlabel { font-size: .85rem; }
+  .dash-mods { grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .dmod { padding: 12px 6px; } .dmod strong { font-size: .95rem; } .dmicon svg { width: 28px; height: 28px; }
+}
 @media print { table.roster td.r-bad { box-shadow: none; background-image: none; } }
 .shift-picker .sp-head { padding: 5px 10px; font-size: .75rem; color: var(--muted); text-align: center; border-bottom: 1px solid rgba(0,0,0,.15); }
 .roster-legend { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; margin: 16px 0 6px; }
