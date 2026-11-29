@@ -669,11 +669,12 @@ async function itemDetail(view, id) {
       ${movementTable(d.movements, { showItem: false })}</div>`.s;
   $('#edit')?.addEventListener('click', () => itemForm(i, () => route()));
   $('#del')?.addEventListener('click', async () => {
-    if (!(await confirmBox('Delete item', `Delete ${i.name}? If it has any transaction history it will be deactivated instead, so records are kept.`, 'Delete'))) return;
+    const n = d.movements.length;
+    if (!(await confirmBox('Delete item permanently', `Delete ${i.name} permanently?${n ? ` Its ${n} transaction${n === 1 ? '' : 's'} and stock will also be deleted and will no longer show in Transactions or reports.` : ''} This cannot be undone.`, 'Delete permanently'))) return;
     await busy(null, async () => {
       const r = await api('DELETE', '/items/' + i.id);
       itemCache = null;
-      toast(r.deactivated ? 'Item has history, so it was deactivated' : 'Item deleted', 'ok');
+      toast(r.transactions_removed ? `Item and ${r.transactions_removed} transaction${r.transactions_removed === 1 ? '' : 's'} deleted` : 'Item deleted', 'ok');
       location.hash = '#/items';
     });
   });
