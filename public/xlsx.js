@@ -142,6 +142,7 @@ function guessKind(header, values) {
  * @param {object} opts
  *   title, subtitle, sheet: sheet name,
  *   tint(row) -> 'bad' | 'warn' | null   (row colour)
+ *   cellTint(row, colIndex) -> 'bad' | 'warn' | null   (single cell colour)
  *   totals: array of header names to sum in a bold totals row
  */
 export function downloadXLSX(filename, headers, rows, opts = {}) {
@@ -166,7 +167,7 @@ export function downloadXLSX(filename, headers, rows, opts = {}) {
   rows.forEach((r, ri) => {
     const rn = first + ri;
     const tint = (opts.tint && opts.tint(r)) || (ri % 2 ? 'alt' : 'none');
-    out.push(`<row r="${rn}">${headers.map((_, ci) => cell(colName(ci) + rn, cellStyle(kinds[ci], tint), r[ci], kinds[ci])).join('')}</row>`);
+    out.push(`<row r="${rn}">${headers.map((_, ci) => cell(colName(ci) + rn, cellStyle(kinds[ci], (opts.cellTint && opts.cellTint(r, ci)) || tint), r[ci], kinds[ci])).join('')}</row>`);
   });
   let totalRow = null;
   if (opts.totals?.length && rows.length) {

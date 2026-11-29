@@ -111,6 +111,7 @@ function downloadExcel(filename, headers, rows, opts = {}) {
     sheet: opts.title || 'Export',
     totals: opts.totals,
     tint: opts.tint,
+    cellTint: opts.cellTint,
   });
 }
 const stockStatus = (i) => (i.usable_stock <= 0 ? 'Out of stock' : i.reorder_level > 0 && i.usable_stock <= i.reorder_level ? 'Low' : 'OK');
@@ -329,6 +330,11 @@ const NAV = [
     ['movements', '≡', 'Transactions', 'viewer'],
   ] },
   { group: 'Equipment', items: [['assets', '⚙', 'Equipment register', 'viewer']] },
+  { group: 'Duty roster', items: [
+    ['roster/hca', '◷', 'Attendants & Drivers', 'viewer'],
+    ['roster/nurses', '◷', 'Nurses', 'viewer'],
+    ['roster/doctors', '◷', 'Doctors', 'viewer'],
+  ] },
   { group: 'Reports', items: [['reports', '▤', 'Reports', 'viewer']] },
   { group: 'Manage', items: [
     ['suppliers', '⌂', 'Suppliers', 'viewer'],
@@ -341,7 +347,7 @@ function renderShell() {
   const center = S.settings.center_name || 'Inguraidhoo Health Center';
   $('#root').innerHTML = html`<div class="app">
     <aside class="sidebar" id="sb">
-      <div class="brand"><div class="brand-mark">+</div><div><div class="brand-name">${center}</div><div class="brand-sub">Inventory management</div></div></div>
+      <div class="brand"><div class="brand-mark">+</div><div><div class="brand-name">${center}</div><div class="brand-sub">Inventory &amp; duty roster</div></div></div>
       <nav class="nav">${NAV.map((g) => html`${g.group ? html`<div class="nav-label">${g.group}</div>` : ''}${g.items.filter((n) => can(n[3])).map((n) =>
         html`<a href="#/${n[0]}" data-nav="${n[0]}"><span class="ico">${n[1]}</span>${n[2]}${n[0] === 'dashboard' ? raw('<span class="badge bad hidden" id="alertCount"></span>') : ''}</a>`)}`)}</nav>
       <div class="sidebar-foot"><div class="who">${S.user.full_name}</div><div class="small" style="opacity:.75">${ROLE_LABEL[S.user.role]}</div>
@@ -367,7 +373,7 @@ const PAGES = {};
 async function route() {
   if (!S.user) return;
   const { page, id, query } = parseHash();
-  $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === page));
+  $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === page || a.dataset.nav === `${page}/${id || 'hca'}`));
   $('#sb')?.classList.remove('open');
   const view = $('#view');
   if (!view) return;
@@ -1158,7 +1164,7 @@ PAGES.settings = async (view) => {
     </div>
     <div class="panel" style="margin-top:16px"><div class="panel-head"><h2>Staff accounts</h2><span class="spacer"></span><button class="btn primary" id="adduser">+ Add user</button></div>
       <div class="table-wrap"><table><thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Status</th><th>Last sign-in</th></tr></thead><tbody>
-      ${users.map((u) => html`<tr class="clickable" data-uid="${u.id}"><td><strong>${u.full_name}</strong><div class="small muted">${u.designation || ''}</div></td><td>${u.username}</td><td>${ROLE_LABEL[u.role]}</td>
+      ${users.map((u) => html`<tr class="clickable" data-uid="${u.id}"><td><strong>${u.full_name}</strong><div class="small muted">${u.designation || ''}</div></td><td>${u.username}</td><td>${ROLE_LABEL[u.role]}${u.can_edit_roster && u.role !== 'admin' ? html`<div class="small muted">+ edits duty rosters</div>` : ''}</td>
         <td>${!u.active ? html`<span class="badge">Disabled</span>` : u.locked ? html`<span class="badge bad">Locked</span>` : html`<span class="badge ok">Active</span>`}</td><td class="small muted">${u.last_login_at ? fmtDateTime(u.last_login_at) : 'Never'}</td></tr>`)}
       </tbody></table></div></div>
     <div class="grid grid-2" style="margin-top:16px">
@@ -1201,6 +1207,8 @@ function userForm(u) {
     <div><label>Role *</label><select name="role">${Object.entries(ROLE_LABEL).map(([k, l]) => html`<option value="${k}" ${u.role === k ? raw('selected') : ''}>${l}</option>`)}</select></div>
     <div><label>${isNew ? 'Temporary password *' : 'Reset password'}</label><input name="${isNew ? 'password' : 'new_password'}" type="text" minlength="8" ${isNew ? raw('required') : ''} autocomplete="off" placeholder="${isNew ? 'min. 8 characters' : 'leave blank to keep'}">
       <div class="field-hint">They will be asked to change it on first sign-in.</div></div>
+    <div><label class="check" style="margin-top:24px"><input type="checkbox" name="can_edit_roster" ${u.can_edit_roster ? raw('checked') : ''}> Can edit duty rosters</label>
+      <div class="field-hint">Administrators can always edit rosters.</div></div>
     ${!isNew ? html`<div><label class="check" style="margin-top:24px"><input type="checkbox" name="active" ${u.active ? raw('checked') : ''}> Account active</label>
       ${u.locked ? html`<label class="check"><input type="checkbox" name="unlock" checked> Unlock (too many failed sign-ins)</label>` : ''}</div>` : ''}
   </form>`, { wide: true, foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
@@ -1210,6 +1218,288 @@ function userForm(u) {
     if (!f.reportValidity()) return;
     isNew ? await POST('/users', formData(f)) : await PUT('/users/' + u.id, formData(f));
     m.close(); toast('Account saved', 'ok'); route();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Duty roster
+// ---------------------------------------------------------------------------
+const ROSTERS = { hca: 'Attendants & Drivers', nurses: 'Nurses', doctors: 'Doctors' };
+const ROSTER_CODES = ['M', 'E', 'N', 'F', 'OFF', 'AL', 'SL', 'ONCALL', 'M*', 'E*', 'N*', 'OFF*', 'OFF©', 'OFF®', 'PH'];
+const LEAVE_NAMES = { AL: 'ANNUAL LEAVE', SL: 'SICK LEAVE', ML: 'MATERNITY LEAVE', PL: 'PATERNITY LEAVE', FRL: 'FAMILY RESPONSIBILITY LEAVE', SPL: 'SPECIAL LEAVE' };
+const DOW = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const ordinal = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+const longDate = (iso) => { const [y, m, d] = iso.split('-').map(Number); return `${ordinal(d)} ${MONTHS_LONG[m - 1]} ${y}`; };
+const rosterHeadDate = (iso) => { const [y, m, d] = iso.split('-'); return `${d}-${MONTHS[+m - 1]}-${y.slice(2)}`; };
+const dayIndex = (iso) => new Date(iso + 'T00:00:00Z').getUTCDay();
+const rosterClass = (v) => {
+  const s = String(v || '').trim().toUpperCase();
+  if (!s) return '';
+  if (s.startsWith('OFF')) return 'r-off';
+  if (LEAVE_NAMES[s.replace(/[^A-Z]/g, '')]) return 'r-leave';
+  if (s.startsWith('ONCALL') || s.startsWith('ON CALL')) return 'r-oncall';
+  return '';
+};
+const isLeave = (v) => !!LEAVE_NAMES[String(v || '').trim().toUpperCase()];
+
+// Rows in display order: groups of staff by designation, extra rows placed after their group.
+function rosterRows(d) {
+  const staff = d.staff.filter((s) => s.on_week);
+  const groups = [];
+  for (const s of staff) {
+    let g = groups.find((x) => x.designation === s.designation);
+    if (!g) groups.push(g = { designation: s.designation, people: [] });
+    g.people.push(s);
+  }
+  const rows = [];
+  const extrasAfter = (des) => d.config.extras.filter((x) => (x.after || '') === des);
+  for (const g of groups) {
+    g.people.forEach((p, i) => rows.push({ kind: 'staff', key: 's' + p.id, name: p.name, designation: g.designation, groupStart: i === 0, groupSize: g.people.length, inactive: !p.active }));
+    extrasAfter(g.designation).forEach((x) => rows.push({ kind: 'extra', key: x.key, label: x.label }));
+  }
+  const placed = new Set(groups.map((g) => g.designation));
+  d.config.extras.filter((x) => !placed.has(x.after || '')).forEach((x) => rows.push({ kind: 'extra', key: x.key, label: x.label }));
+  // label spans: an extra row with an empty label joins the one above
+  rows.forEach((r, i) => {
+    if (r.kind !== 'extra') return;
+    if (r.label || i === 0 || rows[i - 1].kind !== 'extra') {
+      let n = 1;
+      while (rows[i + n]?.kind === 'extra' && !rows[i + n].label) n++;
+      r.labelSpan = n;
+    }
+  });
+  return rows;
+}
+
+function rosterCellsView(d, r) {
+  const vals = d.days.map((day) => d.cells[r.key]?.[day] || '');
+  const out = [];
+  for (let i = 0; i < 7;) {
+    const v = vals[i];
+    if (r.kind === 'staff' && isLeave(v)) {
+      let n = 1;
+      while (i + n < 7 && String(vals[i + n]).trim().toUpperCase() === String(v).trim().toUpperCase()) n++;
+      if (n >= 3) {
+        out.push(html`<td colspan="${n}" class="r-leave r-span">${LEAVE_NAMES[v.trim().toUpperCase()]}</td>`);
+        i += n; continue;
+      }
+    }
+    out.push(html`<td class="${rosterClass(v)} ${dayIndex(d.days[i]) === 5 ? 'r-fri' : ''}">${v}</td>`);
+    i++;
+  }
+  return out;
+}
+
+function rosterSheet(d, edit) {
+  const rows = rosterRows(d);
+  const c = d.config;
+  return html`<div class="roster-sheet">
+    <div class="roster-top">
+      <div class="roster-org">${(S.settings.center_name || '').toUpperCase()}<br>${(S.settings.center_address || '').toUpperCase()}</div>
+      <div class="roster-title">${c.title}</div>
+      <div class="roster-logo">+</div>
+    </div>
+    <div class="roster-period">Period: ${longDate(d.days[0])} to ${longDate(d.days[6])}</div>
+    <div class="table-wrap"><table class="roster ${edit ? 'editing' : ''}">
+      <thead><tr><th rowspan="2" class="r-des">Designation</th><th rowspan="2" class="r-name">Name</th>
+        ${d.days.map((day) => html`<th class="${dayIndex(day) === 5 ? 'r-fri-h' : ''}">${rosterHeadDate(day)}</th>`)}</tr>
+        <tr>${d.days.map((day) => html`<th class="${dayIndex(day) === 5 ? 'r-fri-h' : ''}">${DOW[dayIndex(day)]}</th>`)}</tr></thead>
+      <tbody>${rows.length ? rows.map((r) => html`<tr class="${r.kind === 'extra' ? 'r-extra' : ''}">
+        ${r.kind === 'staff'
+          ? html`${r.groupStart ? html`<td rowspan="${r.groupSize}" class="r-des">${r.designation}</td>` : ''}
+                 <td class="r-name">${r.name}${r.inactive ? html` <span class="small muted">(left)</span>` : ''}${edit ? html`<button class="r-fill no-print" data-fill="${r.key}" title="Fill the whole week">⋯</button>` : ''}</td>`
+          : r.labelSpan ? html`<td colspan="2" rowspan="${r.labelSpan}" class="r-xlabel">${r.label}${edit ? html`<button class="r-fill no-print" data-fill="${r.key}" title="Fill the whole week">⋯</button>` : ''}</td>` : ''}
+        ${edit
+          ? d.days.map((day) => { const v = d.cells[r.key]?.[day] || ''; return html`<td class="r-in ${rosterClass(v)} ${dayIndex(day) === 5 ? 'r-fri' : ''}"><input data-k="${r.key}" data-d="${day}" value="${v}" list="rcodes" maxlength="40" autocomplete="off" aria-label="${r.name || r.label || 'Row'} ${day}"></td>`; })
+          : rosterCellsView(d, r)}
+      </tr>`) : html`<tr><td colspan="9" class="empty">No staff on this roster yet.${edit ? ' Use “Staff list” to add people.' : ''}</td></tr>`}</tbody>
+    </table></div>
+    <datalist id="rcodes">${ROSTER_CODES.map((x) => html`<option value="${x}">`)}</datalist>
+    ${c.legend.length ? html`<div class="roster-legend">${c.legend.map((b) => html`<table><thead><tr><th>${b.title}</th></tr></thead><tbody>${b.lines.map((l) => html`<tr><td>${l}</td></tr>`)}</tbody></table>`)}</div>` : ''}
+    ${c.note ? html`<div class="roster-note">${c.note}</div>` : ''}
+    <div class="roster-sigs">${c.signatures.map((g) => html`<div><div class="sig-line"></div><strong>${g.label}${g.label ? ':' : ''}</strong><div>${g.name}</div><div class="small">${g.title}</div></div>`)}</div>
+  </div>`;
+}
+
+function exportRoster(d) {
+  const rows = rosterRows(d);
+  const headers = ['Designation', 'Name', ...d.days.map((day) => `${DOW[dayIndex(day)].slice(0, 3)} ${rosterHeadDate(day)}`)];
+  let lastDes = null;
+  const data = rows.map((r) => {
+    const vals = d.days.map((day) => d.cells[r.key]?.[day] || '');
+    if (r.kind === 'staff') {
+      const des = r.designation === lastDes ? '' : r.designation;
+      lastDes = r.designation;
+      return [des, r.name, ...vals];
+    }
+    lastDes = null;
+    return [r.label || '', '', ...vals];
+  });
+  downloadExcel(`ihc-roster-${d.section}-${d.week_start}.xlsx`, headers, data, {
+    title: d.config.title,
+    period: `Period: ${longDate(d.days[0])} to ${longDate(d.days[6])}`,
+    cellTint: (row, ci) => (ci < 2 ? null : rosterClass(row[ci]) === 'r-off' ? 'bad' : rosterClass(row[ci]) === 'r-leave' ? 'warn' : null),
+  });
+}
+
+PAGES.roster = async (view, { id, query }) => {
+  const section = ROSTERS[id] ? id : 'hca';
+  const edit = query.get('edit') === '1';
+  const d = await GET(`/roster/${section}?week=${encodeURIComponent(query.get('week') || '')}`);
+  const canEdit = d.can_edit;
+  const editing = edit && canEdit;
+  const link = (o = {}) => {
+    const p = new URLSearchParams({ week: o.week ?? d.week_start });
+    if (o.edit ?? editing) p.set('edit', '1');
+    return `#/roster/${o.section || section}?${p}`;
+  };
+  view.innerHTML = html`
+    <div class="page-head no-print"><div><h1>Duty roster</h1><div class="muted small">${d.name}</div></div><div class="spacer"></div>
+      <div class="btn-row">
+        ${canEdit ? (editing ? html`<a class="btn primary" href="${link({ edit: false })}">✓ Done editing</a>` : html`<a class="btn primary" href="${link({ edit: true })}">✎ Edit roster</a>`) : ''}
+        <button class="btn" id="xls">Export Excel</button><button class="btn" data-print>Print</button>
+      </div></div>
+    <div class="panel no-print" style="margin-bottom:14px"><div class="panel-head">
+      <div class="tabs">${Object.entries(ROSTERS).map(([k, l]) => html`<button data-sec="${k}" class="${k === section ? 'active' : ''}">${l}</button>`)}</div>
+      <div class="spacer" style="flex:1"></div>
+      <div class="btn-row week-nav">
+        <a class="btn small" href="${link({ week: addDays(d.week_start, -7) })}">‹ Prev</a>
+        <input type="date" id="wk" value="${d.week_start}" aria-label="Week">
+        <a class="btn small" href="${link({ week: addDays(d.week_start, 7) })}">Next ›</a>
+        <a class="btn small" href="${link({ week: today() })}">This week</a>
+      </div>
+    </div>
+    ${editing ? html`<div class="panel-body roster-tools">
+      <span class="small muted">Type a shift in any box — it saves by itself. Use ↑ ↓ or Enter to move. “⋯” fills a whole week (e.g. AL).</span>
+      <div class="spacer" style="flex:1"></div>
+      <button class="btn small" id="copyPrev">Copy last week</button>
+      <button class="btn small" id="clearWk">Clear week</button>
+      <button class="btn small" id="staffBtn">Staff list</button>
+      <button class="btn small" id="cfgBtn">Roster settings</button>
+    </div>` : ''}</div>
+    <div class="panel"><div class="panel-body">${rosterSheet(d, editing)}</div></div>`.s;
+
+  $$('[data-sec]', view).forEach((b) => b.onclick = () => { location.hash = link({ section: b.dataset.sec }); });
+  $('#wk', view).onchange = (e) => { if (e.target.value) location.hash = link({ week: e.target.value }); };
+  $('#xls', view).onclick = () => exportRoster(d);
+  if (!editing) return;
+
+  // ----- editing -----
+  const inputs = $$('input[data-k]', view);
+  const save = async (inp) => {
+    const td = inp.parentElement;
+    const value = inp.value.trim();
+    const before = d.cells[inp.dataset.k]?.[inp.dataset.d] || '';
+    if (value === before) return;
+    td.classList.add('r-saving'); td.classList.remove('r-err');
+    try {
+      const r = await PUT(`/roster/${section}/cell`, { row_key: inp.dataset.k, date: inp.dataset.d, value });
+      (d.cells[inp.dataset.k] ||= {})[inp.dataset.d] = r.value;
+      inp.value = r.value;
+    } catch (e) { td.classList.add('r-err'); toast(e.message, 'error'); }
+    finally { td.classList.remove('r-saving'); }
+  };
+  inputs.forEach((inp, idx) => {
+    inp.addEventListener('input', () => { inp.parentElement.className = `r-in ${rosterClass(inp.value)} ${dayIndex(inp.dataset.d) === 5 ? 'r-fri' : ''}`; });
+    inp.addEventListener('change', () => save(inp));
+    inp.addEventListener('keydown', (e) => {
+      const move = e.key === 'ArrowDown' || e.key === 'Enter' ? 7 : e.key === 'ArrowUp' ? -7 : 0;
+      if (!move) return;
+      e.preventDefault();
+      const next = inputs[idx + move];
+      if (next) { next.focus(); next.select(); } else inp.blur();
+    });
+    inp.addEventListener('focus', () => inp.select());
+  });
+  $$('[data-fill]', view).forEach((b) => b.onclick = () => {
+    const key = b.dataset.fill;
+    const m = modal('Fill the whole week', html`<p class="small muted">Sets every day of this week (${fmtDate(d.days[0])} – ${fmtDate(d.days[6])}) for this row.</p>
+      <div class="tabs" style="margin-bottom:10px">${['AL', 'SL', 'OFF', 'M', 'E', 'N', 'ONCALL'].map((x) => html`<button data-v="${x}">${x}</button>`)}</div>
+      <label>Or type a value</label><input id="fv" list="rcodes" maxlength="40">`, {
+      foot: html`<button class="btn" data-a="clear">Clear row</button><button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Fill week</button>`,
+    });
+    const go = async (value) => { await PUT(`/roster/${section}/row`, { row_key: key, week: d.week_start, value }); m.close(); route(); };
+    $$('[data-v]', m.el).forEach((x) => x.onclick = (e) => busy(e.target, () => go(x.dataset.v)));
+    $('[data-a=c]', m.el).onclick = m.close;
+    $('[data-a=clear]', m.el).onclick = (e) => busy(e.target, () => go(''));
+    $('[data-a=s]', m.el).onclick = (e) => busy(e.target, () => go($('#fv', m.el).value));
+  });
+  $('#copyPrev', view).onclick = async (e) => {
+    if (!(await confirmBox('Copy last week', `Copy the roster of ${fmtDate(addDays(d.week_start, -7))} – ${fmtDate(addDays(d.week_start, -1))} into this week? Anything already entered this week will be replaced.`, 'Copy'))) return;
+    busy(e.target, async () => { const r = await POST(`/roster/${section}/copy`, { week: d.week_start }); toast(`${r.copied} shifts copied`, 'ok'); route(); });
+  };
+  $('#clearWk', view).onclick = async (e) => {
+    if (!(await confirmBox('Clear week', 'Remove every shift from this week on this roster?', 'Clear week'))) return;
+    busy(e.target, async () => { await POST(`/roster/${section}/clear`, { week: d.week_start }); route(); });
+  };
+  $('#staffBtn', view).onclick = () => rosterStaffModal(section, d);
+  $('#cfgBtn', view).onclick = () => rosterConfigModal(section, d);
+};
+
+function rosterStaffModal(section, d) {
+  const des = [...new Set(d.staff.map((s) => s.designation))];
+  const row = (s) => html`<tr data-id="${s.id || ''}">
+    <td><input name="designation" list="rdes" value="${s.designation || ''}" required></td>
+    <td><input name="name" value="${s.name || ''}" required></td>
+    <td><input name="sort_order" type="number" value="${s.sort_order ?? ''}" style="width:70px" placeholder="auto"></td>
+    <td>${s.id ? html`<label class="check"><input type="checkbox" name="active" ${s.active ? raw('checked') : ''}> On roster</label>` : ''}</td>
+    <td><button class="btn small ${s.id ? '' : 'primary'}" data-save>${s.id ? 'Save' : 'Add'}</button></td></tr>`;
+  const m = modal(`Staff list — ${ROSTERS[section]}`, html`
+    <p class="small muted">People are grouped by designation, in the order shown (lower numbers first). Untick “On roster” when someone leaves — past rosters keep their name.</p>
+    <datalist id="rdes">${des.map((x) => html`<option value="${x}">`)}${['Health Care Attendants', 'Drivers', 'Clinical Nurse', 'Registered Nurses', 'Enrolled Nurse', 'Medical Officer', 'General Practitioner'].filter((x) => !des.includes(x)).map((x) => html`<option value="${x}">`)}</datalist>
+    <div class="table-wrap"><table class="staff-edit"><thead><tr><th>Designation</th><th>Name</th><th>Order</th><th></th><th></th></tr></thead>
+    <tbody>${d.staff.map(row)}${row({ designation: des[des.length - 1] || '' })}</tbody></table></div>`, { wide: true, foot: html`<button class="btn primary" data-a="done">Done</button>` });
+  let changed = false;
+  $$('[data-save]', m.el).forEach((b) => b.onclick = (e) => busy(e.target, async () => {
+    const tr = b.closest('tr');
+    const o = {};
+    $$('input', tr).forEach((i) => { o[i.name] = i.type === 'checkbox' ? i.checked : i.value; });
+    if (!o.name.trim() || !o.designation.trim()) throw new Error('Enter designation and name');
+    if (tr.dataset.id) { await PUT('/roster-staff/' + tr.dataset.id, o); toast('Saved', 'ok'); }
+    else { await POST(`/roster/${section}/staff`, o); toast(`${o.name} added`, 'ok'); m.close(); route(); return; }
+    changed = true;
+  }));
+  const done = () => { m.close(); if (changed) route(); };
+  $('[data-a=done]', m.el).onclick = done;
+  $('.x', m.el).onclick = done;
+}
+
+function rosterConfigModal(section, d) {
+  const c = d.config;
+  const groups = [...new Set(d.staff.map((s) => s.designation))];
+  const legendText = c.legend.map((b) => [`# ${b.title}`, ...b.lines].join('\n')).join('\n\n');
+  const extraRow = (x) => html`<tr data-key="${x.key || ''}"><td><input name="label" value="${x.label || ''}" placeholder="(same as row above)"></td>
+    <td><select name="after"><option value="">At the bottom</option>${groups.map((g) => html`<option value="${g}" ${x.after === g ? raw('selected') : ''}>After ${g}</option>`)}</select></td>
+    <td><button class="btn small" data-del>Remove</button></td></tr>`;
+  const m = modal(`Roster settings — ${ROSTERS[section]}`, html`<form class="form-grid">
+    <div style="grid-column:1/-1"><label>Roster title</label><input name="rtitle" value="${c.title}" maxlength="120"></div>
+    <div style="grid-column:1/-1"><label>Extra rows (break release, on-call…)</label>
+      <div class="table-wrap"><table class="staff-edit" id="xrows"><tbody>${c.extras.map(extraRow)}</tbody></table></div>
+      <button class="btn small" id="addX" type="button" style="margin-top:6px">+ Add row</button>
+      <div class="field-hint">Leave the name empty to join the row above (like the two Break Release lines).</div></div>
+    <div style="grid-column:1/-1"><label>Shift key boxes</label><textarea name="rlegend" rows="8">${legendText}</textarea>
+      <div class="field-hint">Start each box with “# Box title”, then one line per shift.</div></div>
+    <div style="grid-column:1/-1"><label>Note under the roster (optional)</label><input name="rnote" value="${c.note || ''}" maxlength="500" placeholder="e.g. * = extended duty, © = compensatory off"></div>
+    ${c.signatures.map((g, i) => html`<div style="grid-column:1/-1" class="sig-edit"><label>Signature ${i + 1}</label>
+      <div class="sig-fields"><input data-sig="${i}" name="label" value="${g.label}" placeholder="Prepared By"><input data-sig="${i}" name="name" value="${g.name}" placeholder="Name"><input data-sig="${i}" name="title" value="${g.title}" placeholder="Job title"></div></div>`)}
+  </form>`, { wide: true, foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save settings</button>` });
+  const wire = () => $$('[data-del]', m.el).forEach((b) => b.onclick = () => b.closest('tr').remove());
+  wire();
+  $('form', m.el).addEventListener('submit', (e) => e.preventDefault());
+  $('#addX', m.el).onclick = () => { $('#xrows tbody', m.el).insertAdjacentHTML('beforeend', extraRow({ label: '', after: '' }).s); wire(); };
+  $('[data-a=c]', m.el).onclick = m.close;
+  $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
+    const f = $('form', m.el);
+    const legend = [];
+    for (const line of f.elements.rlegend.value.split('\n').map((l) => l.trim()).filter(Boolean)) {
+      if (line.startsWith('#')) legend.push({ title: line.replace(/^#+\s*/, ''), lines: [] });
+      else { if (!legend.length) legend.push({ title: '', lines: [] }); legend[legend.length - 1].lines.push(line); }
+    }
+    const extras = $$('#xrows tbody tr', m.el).map((tr) => ({ key: tr.dataset.key || undefined, label: $('[name=label]', tr).value, after: $('[name=after]', tr).value }));
+    const signatures = [0, 1, 2].map((i) => Object.fromEntries($$(`[data-sig="${i}"]`, m.el).map((x) => [x.name, x.value])));
+    await PUT(`/roster/${section}/config`, { title: f.elements.rtitle.value, note: f.elements.rnote.value, legend, extras, signatures });
+    m.close(); toast('Roster settings saved', 'ok'); route();
   });
 }
 
