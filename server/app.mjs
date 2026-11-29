@@ -1114,7 +1114,10 @@ route('PUT', '/roster/:section/config', async ({ user, params, body }) => {
     title: s(b?.title, 80), lines: (Array.isArray(b?.lines) ? b.lines : []).map((l) => s(l, 80)).filter(Boolean).slice(0, 10),
   })).filter((b) => b.title || b.lines.length);
   const sigs = (Array.isArray(body.signatures) ? body.signatures : []).slice(0, 3).map((g) => ({ label: s(g?.label, 40), name: s(g?.name, 80), title: s(g?.title, 120) }));
-  const config = { title: s(body.title, 120) || ROSTER_DEFAULTS[section].title, extras, legend, signatures: sigs, note: s(body.note, 500) };
+  // Duty Count rows: [{ code, label }]. Kept as they are when the request does not send them.
+  const countRows = body.count_rows === undefined ? (await rosterConfig(section)).count_rows
+    : Array.isArray(body.count_rows) ? body.count_rows.slice(0, 20).map((x) => ({ code: s(x?.code, 40), label: s(x?.label, 80) })).filter((x) => x.code) : undefined;
+  const config = { title: s(body.title, 120) || ROSTER_DEFAULTS[section].title, extras, legend, signatures: sigs, note: s(body.note, 500), ...(countRows ? { count_rows: countRows } : {}) };
   await q(`insert into roster_sections(section, config, updated_at) values ($1, $2, now())
            on conflict (section) do update set config = excluded.config, updated_at = now()`, [section, JSON.stringify(config)]);
   return { ok: true };
