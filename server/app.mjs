@@ -982,16 +982,20 @@ route('GET', '/roster/:section', async ({ user, params, url }) => {
   const section = rosterSection(params.section);
   const start = weekStart(url.searchParams.get('week'));
   const end = addDaysISO(start, 6);
-  const entries = await q(
-    `select row_key, duty_date::text as d, value from roster_entries where section = $1 and duty_date between $2 and $3`, [section, start, end]);
+  const prevStart = addDaysISO(start, -7);
+  const all = await q(
+    `select row_key, duty_date::text as d, value from roster_entries where section = $1 and duty_date between $2 and $3`, [section, prevStart, end]);
+  const entries = all.filter((e) => e.d >= start);
   const used = new Set(entries.map((e) => e.row_key));
   const staff = (await q(`select id, designation, name, sort_order, active from roster_staff where section = $1 order by sort_order, id`, [section]))
     .map((s) => ({ ...s, on_week: s.active || used.has('s' + s.id) }));
   const cells = {};
-  for (const e of entries) (cells[e.row_key] ||= {})[e.d] = e.value;
+  const prevCells = {};
+  for (const e of all) ((e.d >= start ? cells : prevCells)[e.row_key] ||= {})[e.d] = e.value;
   return {
     section, name: ROSTER_SECTIONS[section], week_start: start,
     days: Array.from({ length: 7 }, (_, i) => addDaysISO(start, i)),
+    prev_days: Array.from({ length: 7 }, (_, i) => addDaysISO(prevStart, i)), prev_cells: prevCells,
     config: await rosterConfig(section), staff, cells, can_edit: canEditRoster(user),
   };
 });
@@ -1008,6 +1012,33 @@ route('PUT', '/roster/:section/cell', async ({ user, params, body }) => {
     [section, key, date, value, user.id]);
   }
   return { ok: true, value };
+});
+// Save many cells at once (auto-fill and its undo). only_empty: never overwrite a box that already has something.
+route('PUT', '/roster/:section/bulk', async ({ user, params, body }) => {
+  needRosterEditor(user);
+  const section = rosterSection(params.section);
+  const list = Array.isArray(body.cells) ? body.cells : fail(400, 'Nothing to save');
+  if (list.length > 1000) fail(400, 'Too many boxes at once');
+  const staffIds = new Set((await q(`select id from roster_staff where section = $1`, [section])).map((r) => 's' + r.id));
+  const extraKeys = new Set((await rosterConfig(section)).extras.map((x) => x.key));
+  const clean = list.map((c) => {
+    const key = String(c?.row_key || '');
+    if (!staffIds.has(key) && !extraKeys.has(key)) fail(400, 'Unknown roster row');
+    return { key, date: dateOrNull(c.date) ?? fail(400, 'Date is required'), value: cellValue(c.value) };
+  });
+  const onlyEmpty = bool(body.only_empty);
+  let saved = 0;
+  await tx(async (t) => {
+    for (const c of clean) {
+      if (!c.value) { await t.q(`delete from roster_entries where section=$1 and row_key=$2 and duty_date=$3`, [section, c.key, c.date]); continue; }
+      const r = await t.q(
+        `insert into roster_entries(section, row_key, duty_date, value, updated_by) values ($1,$2,$3,$4,$5)
+         on conflict (section, row_key, duty_date) do ${onlyEmpty ? 'nothing' : 'update set value = excluded.value, updated_by = excluded.updated_by, updated_at = now()'}
+         returning 1`, [section, c.key, c.date, c.value, user.id]);
+      saved += r.length;
+    }
+  });
+  return { ok: true, saved };
 });
 route('PUT', '/roster/:section/row', async ({ user, params, body }) => {
   needRosterEditor(user);
