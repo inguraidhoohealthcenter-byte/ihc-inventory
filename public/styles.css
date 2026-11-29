@@ -281,7 +281,7 @@ table.rm-grid td.rm-shiftcell { text-align: left; min-width: 110px; }
 .rm-chip.off { background: #f8cbad; }
 .rm-chip.leave { background: #ffe699; }
 .rm-chip.ghost { opacity: .5; border: 1px dashed #b38f00; }
-.rm-note { position: absolute; top: 1px; right: 3px; font-size: .65rem; color: var(--muted); }
+.rm-note { font-size: .68rem; line-height: 1.2; color: #5a4a00; background: #fff8d6; border-radius: 4px; padding: 1px 4px; margin-top: 2px; max-width: 120px; margin-left: auto; margin-right: auto; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .rm-issues { list-style: none; margin: 0; padding: 0; }
 .rm-issues li { padding: 4px 0; border-bottom: 1px dashed var(--line); font-size: .88rem; }
 .rm-issues li:last-child { border-bottom: 0; }
@@ -304,7 +304,7 @@ table.rm-grid td.rm-shiftcell { text-align: left; min-width: 110px; }
 tr.rm-shortrow td { background: #fdecea; }
 .form-grid .full { grid-column: 1 / -1; }
 body:has(.rm-grid) { page: roster; }
-@media print { table.rm-grid td.iss-critical, table.rm-grid td.iss-important { box-shadow: none; background-color: transparent; } .rm-note { display: none; } table.rm-grid { min-width: 0; font-size: 8pt; } }
+@media print { table.rm-grid td.iss-critical, table.rm-grid td.iss-important { box-shadow: none; background-color: transparent; } .rm-note { background: none; padding: 0; } table.rm-grid { min-width: 0; font-size: 8pt; } }
 @media print { table.roster td.r-bad { box-shadow: none; background-image: none; } }
 .shift-picker .sp-head { padding: 5px 10px; font-size: .75rem; color: var(--muted); text-align: center; border-bottom: 1px solid rgba(0,0,0,.15); }
 .roster-legend { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; margin: 16px 0 6px; }

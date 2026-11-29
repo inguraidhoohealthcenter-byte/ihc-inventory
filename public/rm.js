@@ -166,7 +166,7 @@ export function registerRM(ctx) {
         ${people.length ? people.map((s) => html`<tr><td class="rm-name"><div>${s.full_name}</div><div class="small muted">${s.staff_code}${s.status !== 'active' ? html` · ${STAFF_STATUS[s.status][0]}` : ''}</div></td>
           ${W.days.map((date) => { const as = cellAssign(s.id, date); const iss = cellIssue.get(`${s.id}|${date}`); const lv = leaveOn(s.id, date);
             return html`<td class="rm-cell ${editable ? 'edit' : ''} ${iss ? 'iss-' + iss.severity : ''} ${dow(date) === 5 ? 'fri' : ''}" data-s="${s.id}" data-d="${date}" title="${iss ? iss.message : ''}">
-              ${as.map(chip)}${!as.length && lv ? html`<span class="rm-chip leave ghost">${LT.get(lv.leave_type_id)?.code || 'L'}</span>` : ''}${as.some((a) => a.note) ? html`<span class="rm-note" title="${as.map((a) => a.note).filter(Boolean).join(' · ')}">✎</span>` : ''}</td>`; })}
+              ${as.map(chip)}${!as.length && lv ? html`<span class="rm-chip leave ghost">${LT.get(lv.leave_type_id)?.code || 'L'}</span>` : ''}${as.some((a) => a.note) ? html`<div class="rm-note" title="${[...new Set(as.map((a) => a.note).filter(Boolean))].join(' · ')}">${[...new Set(as.map((a) => a.note).filter(Boolean))].join(' · ')}</div>` : ''}</td>`; })}
           <td class="rm-hours">${W.hours[s.id] || 0}</td></tr>`) : html`<tr><td colspan="9" class="muted small">No active staff in ${d.name}. Add them under Roster setup → Staff.</td></tr>`}`; })}</tbody></table></div>`;
     const shiftView = () => html`<div class="table-wrap"><table class="rm-grid">
       <thead><tr><th class="rm-name">Shift</th>${W.days.map((d) => html`<th class="${dow(d) === 5 ? 'fri' : ''}">${WD3[dow(d)]}<div class="small">${+d.slice(8, 10)} ${MON[+d.slice(5, 7) - 1]}</div></th>`)}</tr></thead>
@@ -275,6 +275,7 @@ export function registerRM(ctx) {
     const add = (r, c, text, k, rs = 1, cs = 1) => cells.push({ r, c, rs, cs, text: String(text ?? ''), k });
     add(0, 0, 'Department', 'h', 2); add(0, 1, 'Name', 'h', 2);
     W.days.forEach((d, i) => { const k = dow(d) === 5 ? 'hf' : 'h'; add(0, 2 + i, headDate(d), k); add(1, 2 + i, WD[dow(d)], k); });
+    const notes = [];
     let r = 2;
     for (const d of depts) {
       const people = W.staff.filter((s) => s.department_id === d.id);
@@ -285,7 +286,9 @@ export function registerRM(ctx) {
         W.days.forEach((date, i) => {
           const as = W.assignments.filter((a) => a.staff_id === s.id && a.duty_date === date);
           const text = as.map((a) => a.kind === 'off' ? 'OFF' : a.kind === 'leave' ? (LT.get(a.leave_type_id)?.code || 'L') : ST.get(a.shift_type_id)?.code).join(' / ');
-          add(r, 2 + i, text, as.some((a) => a.kind === 'leave') ? 'leave' : as.some((a) => a.kind === 'off') ? 'off' : dow(date) === 5 ? 'cf' : 'c');
+          const nt = [...new Set(as.map((a) => a.note).filter(Boolean))].join(' · ');
+          if (nt) notes.push(`${s.full_name}, ${short(date)}: ${nt}`);
+          add(r, 2 + i, nt ? `${text} *` : text, as.some((a) => a.kind === 'leave') ? 'leave' : as.some((a) => a.kind === 'off') ? 'off' : dow(date) === 5 ? 'cf' : 'c');
         });
         r++;
       }
@@ -294,7 +297,7 @@ export function registerRM(ctx) {
       org: [(S.settings.center_name || '').toUpperCase(), (S.settings.center_address || '').toUpperCase()],
       title: `WEEKLY DUTY ROSTER — ${dept ? W.departments.find((d) => String(d.id) === dept)?.name.toUpperCase() : 'WHOLE CENTRE'}`,
       period: `Period: ${longDate(W.week_start)} to ${longDate(W.week_end)} · ${STATUS[W.period.status][0]}`,
-      nrows: r, cells, legend: [{ title: 'Shift times', lines: legendLines(W, depts) }], note: '',
+      nrows: r, cells, legend: [{ title: 'Shift times', lines: legendLines(W, depts) }, ...(notes.length ? [{ title: 'Notes (*)', lines: notes }] : [])], note: '',
       sigs: [{ label: 'Prepared By', name: '', title: '' }, { label: 'Checked By', name: '', title: '' }, { label: 'Authorised By', name: '', title: '' }],
     };
   }
@@ -360,6 +363,7 @@ export function registerRM(ctx) {
     const save = async (items) => {
       const body = { staff_id: sid, date, items, note: $('#note', m.el).value, confirm_published: $('#pubok', m.el)?.checked || false, override_reason: $('#reason', m.el).value };
       if (p.status === 'published' && !body.confirm_published) throw new Error('Tick the box to confirm changing a published roster');
+      if (!items.length && body.note.trim()) throw new Error('Choose a shift, OFF or leave first — the note is saved with it');
       const r = await PUT('/rm/assign', body);
       if (r.needs_reason) {
         $('#why', m.el).style.display = 'block';
