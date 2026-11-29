@@ -197,3 +197,5 @@ begin
   end loop;
 end $$;
 revoke usage, select on all sequences in schema public from anon, authenticated;
+
+-- Duty roster tables live in supabase/roster.sql — run that file next.
