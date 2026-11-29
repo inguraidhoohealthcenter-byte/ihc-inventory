@@ -1320,9 +1320,7 @@ function countRowDefs(d) {
 // A row counts one shift, or several separated by commas ("M, M*").
 const countCodes = (def) => String(def.code || '').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
 function dailyCounts(d) {
-  // In the Attendants & Drivers roster the Duty Count is for the attendants; drivers are not counted.
-  const people = d.section === 'hca' ? d.staff.filter((s) => !/driver/i.test(s.designation || '')) : d.staff;
-  const count = (pred) => d.days.map((day) => people.filter((s) => pred((d.cells['s' + s.id]?.[day] || '').trim())).length);
+  const count = (pred) => d.days.map((day) => d.staff.filter((s) => pred((d.cells['s' + s.id]?.[day] || '').trim())).length);
   const rows = countRowDefs(d).map((def, i) => ({ label: def.label || def.code, counts: count((v) => countCodes(def).includes(v.toUpperCase())), idx: i }));
   if (rows.length || Array.isArray(d.config.count_rows)) rows.push({ label: 'Total on duty', counts: count(isWorkShift), total: true });
   return rows;
