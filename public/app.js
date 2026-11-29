@@ -1308,7 +1308,7 @@ function rosterSheet(d, edit) {
       <tbody>${rows.length ? rows.map((r) => html`<tr class="${r.kind === 'extra' ? 'r-extra' : ''}">
         ${r.kind === 'staff'
           ? html`${r.groupStart ? html`<td rowspan="${r.groupSize}" class="r-des">${r.designation}</td>` : ''}
-                 <td class="r-name">${r.name}${r.inactive ? html` <span class="small muted">(left)</span>` : ''}${edit ? html`<button class="r-fill no-print" data-fill="${r.key}" title="Fill the whole week">⋯</button>` : ''}</td>`
+                 <td class="r-name">${edit ? html`<button class="r-person" data-person="${r.key.slice(1)}" title="Change name or position">${r.name} <span class="r-pen no-print">✎</span></button>` : r.name}${r.inactive ? html` <span class="small muted">(left)</span>` : ''}${edit ? html`<button class="r-fill no-print" data-fill="${r.key}" title="Fill the whole week">⋯</button>` : ''}</td>`
           : r.labelSpan ? html`<td colspan="2" rowspan="${r.labelSpan}" class="r-xlabel">${r.label}${edit ? html`<button class="r-fill no-print" data-fill="${r.key}" title="Fill the whole week">⋯</button>` : ''}</td>` : ''}
         ${edit
           ? d.days.map((day) => { const v = d.cells[r.key]?.[day] || ''; return html`<td class="r-in ${rosterClass(v)} ${dayIndex(day) === 5 ? 'r-fri' : ''}"><input data-k="${r.key}" data-d="${day}" value="${v}" list="rcodes" maxlength="40" autocomplete="off" aria-label="${r.name || r.label || 'Row'} ${day}"></td>`; })
@@ -1357,6 +1357,7 @@ PAGES.roster = async (view, { id, query }) => {
   view.innerHTML = html`
     <div class="page-head no-print"><div><h1>Duty roster</h1><div class="muted small">${d.name}</div></div><div class="spacer"></div>
       <div class="btn-row">
+        ${canEdit ? html`<button class="btn" id="staffTop">👥 Staff (names &amp; positions)</button>` : ''}
         ${canEdit ? (editing ? html`<a class="btn primary" href="${link({ edit: false })}">✓ Done editing</a>` : html`<a class="btn primary" href="${link({ edit: true })}">✎ Edit roster</a>`) : ''}
         <button class="btn" id="xls">Export Excel</button><button class="btn" data-print>Print</button>
       </div></div>
@@ -1371,7 +1372,7 @@ PAGES.roster = async (view, { id, query }) => {
       </div>
     </div>
     ${editing ? html`<div class="panel-body roster-tools">
-      <span class="small muted">Type a shift in any box — it saves by itself. Use ↑ ↓ or Enter to move. “⋯” fills a whole week (e.g. AL).</span>
+      <span class="small muted">Type a shift in any box — it saves by itself. Use ↑ ↓ or Enter to move. Click a name to change it or the position. “⋯” fills a whole week (e.g. AL).</span>
       <div class="spacer" style="flex:1"></div>
       <button class="btn small" id="copyPrev">Copy last week</button>
       <button class="btn small" id="clearWk">Clear week</button>
@@ -1383,7 +1384,9 @@ PAGES.roster = async (view, { id, query }) => {
   $$('[data-sec]', view).forEach((b) => b.onclick = () => { location.hash = link({ section: b.dataset.sec }); });
   $('#wk', view).onchange = (e) => { if (e.target.value) location.hash = link({ week: e.target.value }); };
   $('#xls', view).onclick = () => exportRoster(d);
+  if (canEdit) $('#staffTop', view).onclick = () => rosterStaffModal(section, d);
   if (!editing) return;
+  $$('[data-person]', view).forEach((b) => b.onclick = () => rosterPersonModal(section, d, d.staff.find((x) => String(x.id) === b.dataset.person)));
 
   // ----- editing -----
   const inputs = $$('input[data-k]', view);
@@ -1437,6 +1440,28 @@ PAGES.roster = async (view, { id, query }) => {
   $('#cfgBtn', view).onclick = () => rosterConfigModal(section, d);
 };
 
+function rosterPersonModal(section, d, p) {
+  if (!p) return;
+  const des = [...new Set(d.staff.map((s) => s.designation))];
+  const m = modal('Change name or position', html`<form class="form-grid">
+    <div style="grid-column:1/-1"><label>Name *</label><input name="name" value="${p.name}" required maxlength="120"></div>
+    <div style="grid-column:1/-1"><label>Position / designation *</label><input name="designation" list="pdes" value="${p.designation}" required maxlength="120">
+      <datalist id="pdes">${des.map((x) => html`<option value="${x}">`)}</datalist>
+      <div class="field-hint">Pick an existing position to move the person into that group, or type a new one.</div></div>
+    <div><label>Order in the list</label><input name="sort_order" type="number" value="${p.sort_order}"></div>
+    <div><label class="check" style="margin-top:24px"><input type="checkbox" name="active" ${p.active ? raw('checked') : ''}> On roster</label>
+      <div class="field-hint">Untick when the person leaves.</div></div>
+  </form>`, { foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
+  $('form', m.el).addEventListener('submit', (e) => e.preventDefault());
+  $('[data-a=c]', m.el).onclick = m.close;
+  $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
+    const f = $('form', m.el);
+    if (!f.reportValidity()) return;
+    await PUT('/roster-staff/' + p.id, formData(f));
+    m.close(); toast('Saved', 'ok'); route();
+  });
+}
+
 function rosterStaffModal(section, d) {
   const des = [...new Set(d.staff.map((s) => s.designation))];
   const row = (s) => html`<tr data-id="${s.id || ''}">
@@ -1446,9 +1471,9 @@ function rosterStaffModal(section, d) {
     <td>${s.id ? html`<label class="check"><input type="checkbox" name="active" ${s.active ? raw('checked') : ''}> On roster</label>` : ''}</td>
     <td><button class="btn small ${s.id ? '' : 'primary'}" data-save>${s.id ? 'Save' : 'Add'}</button></td></tr>`;
   const m = modal(`Staff list — ${ROSTERS[section]}`, html`
-    <p class="small muted">People are grouped by designation, in the order shown (lower numbers first). Untick “On roster” when someone leaves — past rosters keep their name.</p>
+    <p class="small muted">Change a name or position in the boxes, then press <strong>Save</strong> on that row. Add a new person on the last row. People are grouped by position, in order (lower numbers first). Untick “On roster” when someone leaves — past rosters keep their name.</p>
     <datalist id="rdes">${des.map((x) => html`<option value="${x}">`)}${['Health Care Attendants', 'Drivers', 'Clinical Nurse', 'Registered Nurses', 'Enrolled Nurse', 'Medical Officer', 'General Practitioner'].filter((x) => !des.includes(x)).map((x) => html`<option value="${x}">`)}</datalist>
-    <div class="table-wrap"><table class="staff-edit"><thead><tr><th>Designation</th><th>Name</th><th>Order</th><th></th><th></th></tr></thead>
+    <div class="table-wrap"><table class="staff-edit"><thead><tr><th>Position / designation</th><th>Name</th><th>Order</th><th></th><th></th></tr></thead>
     <tbody>${d.staff.map(row)}${row({ designation: des[des.length - 1] || '' })}</tbody></table></div>`, { wide: true, foot: html`<button class="btn primary" data-a="done">Done</button>` });
   let changed = false;
   $$('[data-save]', m.el).forEach((b) => b.onclick = (e) => busy(e.target, async () => {
