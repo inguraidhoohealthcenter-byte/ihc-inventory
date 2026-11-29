@@ -1296,22 +1296,20 @@ function rosterCellsView(d, r) {
   return out;
 }
 
-// "Duty Count" box: how many of each shift this week (staff rows only), e.g. "N - 8".
+// Daily duty count: for each working shift (M, M*, E, N, ONCALL…), how many staff have it on each day.
 const COUNT_ORDER = ['M', 'E', 'N', 'F', 'ONCALL'];
-function dutyCountBox(d) {
-  const counts = new Map();
-  for (const s of d.staff) for (const day of d.days) {
-    const v = (d.cells['s' + s.id]?.[day] || '').trim();
-    if (v) counts.set(v, (counts.get(v) || 0) + 1);
-  }
-  const rank = (v) => {
-    const b = v.toUpperCase().replace(/[^A-Z]/g, '');
-    const i = COUNT_ORDER.indexOf(b);
-    return i >= 0 ? i : b === 'OFF' ? 50 : LEAVE_NAMES[b] ? 60 : 40;
-  };
-  const lines = [...counts.entries()].sort((a, b) => rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0])).map(([v, n]) => `${v} - ${n}`);
-  return { title: 'Duty Count', lines: lines.length ? lines : ['No shifts yet'] };
+function dailyCounts(d) {
+  const codes = new Set();
+  for (const s of d.staff) for (const day of d.days) { const v = (d.cells['s' + s.id]?.[day] || '').trim(); if (isWorkShift(v)) codes.add(v); }
+  const rank = (v) => { const i = COUNT_ORDER.indexOf(shiftBase(v)); return i >= 0 ? i : 40; };
+  const count = (pred) => d.days.map((day) => d.staff.filter((s) => pred((d.cells['s' + s.id]?.[day] || '').trim())).length);
+  const rows = [...codes].sort((a, b) => rank(a) - rank(b) || a.length - b.length || a.localeCompare(b)).map((c) => ({ label: c, counts: count((v) => v === c) }));
+  if (rows.length) rows.push({ label: 'Total on duty', counts: count(isWorkShift), total: true });
+  return rows;
 }
+const countRowsHtml = (d) => { const rows = dailyCounts(d); return rows.map((r, i) => html`<tr class="r-count ${r.total ? 'r-total' : ''}">
+  ${i === 0 ? html`<td rowspan="${rows.length}" class="r-clabel">DUTY COUNT</td>` : ''}<td class="r-ccode">${r.label}</td>
+  ${r.counts.map((n) => html`<td>${n || ''}</td>`)}</tr>`); };
 
 function rosterSheet(d, edit) {
   const rows = rosterRows(d);
@@ -1338,9 +1336,10 @@ function rosterSheet(d, edit) {
             : html`<input data-k="${r.key}" data-d="${day}" value="${v}" list="rcodes" maxlength="40" autocomplete="off" aria-label="${r.label || 'Row'} ${day}">`}</td>`; })
           : rosterCellsView(d, r)}
       </tr>`) : html`<tr><td colspan="9" class="empty">No staff on this roster yet.${edit ? ' Use “Staff list” to add people.' : ''}</td></tr>`}</tbody>
+      <tbody id="dutyCount">${countRowsHtml(d)}</tbody>
     </table></div>
     <datalist id="rcodes">${ROSTER_CODES.map((x) => html`<option value="${x}">`)}</datalist>
-    <div class="roster-legend">${[...c.legend, { ...dutyCountBox(d), count: true }].map((b) => html`<table ${b.count ? raw('id="dutyCount"') : ''}><thead><tr><th>${b.title}</th></tr></thead><tbody>${b.lines.map((l) => html`<tr><td>${l}</td></tr>`)}</tbody></table>`)}</div>
+    ${c.legend.length ? html`<div class="roster-legend">${c.legend.map((b) => html`<table><thead><tr><th>${b.title}</th></tr></thead><tbody>${b.lines.map((l) => html`<tr><td>${l}</td></tr>`)}</tbody></table>`)}</div>` : ''}
     ${c.note ? html`<div class="roster-note">${c.note}</div>` : ''}
     <div class="roster-sigs">${c.signatures.map((g) => html`<div><div class="sig-line"></div><strong>${g.label}${g.label ? ':' : ''}</strong><div>${g.name}</div><div class="small">${g.title}</div></div>`)}</div>
   </div>`;
@@ -1378,10 +1377,17 @@ function rosterModel(d) {
       i++;
     }
   });
+  const counts = dailyCounts(d);
+  counts.forEach((r, i) => {
+    const R = rows.length + 2 + i;
+    if (i === 0) add(R, 0, 'DUTY COUNT', 'cl', counts.length);
+    add(R, 1, r.label, r.total ? 'ct' : 'cc');
+    r.counts.forEach((n, j) => add(R, 2 + j, n ? String(n) : '', r.total ? 'ct' : 'cn'));
+  });
   return {
     org: [(S.settings.center_name || '').toUpperCase(), (S.settings.center_address || '').toUpperCase()],
     title: d.config.title, period: `Period: ${longDate(d.days[0])} to ${longDate(d.days[6])}`,
-    nrows: rows.length + 2, cells, legend: [...d.config.legend, dutyCountBox(d)], note: d.config.note, sigs: d.config.signatures,
+    nrows: rows.length + 2 + counts.length, cells, legend: d.config.legend, note: d.config.note, sigs: d.config.signatures,
   };
 }
 const rosterFile = (d, ext) => `ihc-roster-${d.section === 'doctors' ? 'cso' : d.section}-${d.week_start}.${ext}`;
@@ -1560,9 +1566,9 @@ PAGES.roster = async (view, { id, query }) => {
     const box = $('#ruleBox', view);
     box.innerHTML = issues.size ? html`<div class="rule-warn"><strong>⚠ ${issues.size} night-rule problem${issues.size === 1 ? '' : 's'}</strong> — nobody should work Morning or Evening the day after a Night shift:
       <ul>${[...issues.values()].slice(0, 8).map((m) => html`<li>${m}</li>`)}</ul>${issues.size > 8 ? html`<div class="small">…and ${issues.size - 8} more (marked in red).</div>` : ''}</div>`.s : '';
-    // keep the Duty Count box up to date while editing
-    const dc = $('#dutyCount tbody', view);
-    if (dc) dc.innerHTML = html`${dutyCountBox(d).lines.map((l) => html`<tr><td>${l}</td></tr>`)}`.s;
+    // keep the daily duty count up to date while editing
+    const dc = $('#dutyCount', view);
+    if (dc) dc.innerHTML = html`${countRowsHtml(d)}`.s;
   };
   refreshRules();
 

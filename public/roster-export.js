@@ -7,17 +7,18 @@
 //   legend: [{ title, lines: [] }], note, sigs: [{ label, name, title }]
 // }
 // Cell kinds (k): h header, hf Friday header, des designation, name, c cell, cf Friday cell, off, leave,
-// oc on-call text, x extra-row cell, xoc extra on-call cell, xl extra-row label.
+// oc on-call text, x extra-row cell, xoc extra on-call cell, xl extra-row label,
+// cl duty-count label, cc duty-count shift name, cn duty-count number, ct duty-count total.
 
 import { zip, xmlEsc, colName } from './xlsx.js';
 
 const COLORS = {
   green: 'A9D18E', off: 'F8CBAD', leave: 'FFF2CC', extra: 'E7E6E6', fri: 'F1F1F1',
-  red: 'C0392B', darkGreen: '2E6B2E', text: '111111', border: '555555',
+  red: 'C0392B', darkGreen: '2E6B2E', text: '111111', border: '555555', count: 'DDEBF7', countDark: 'BDD7EE',
 };
-const FILL = { h: 'green', hf: 'green', cf: 'fri', off: 'off', leave: 'leave', x: 'extra', xoc: 'extra', xl: 'extra' };
+const FILL = { h: 'green', hf: 'green', cf: 'fri', off: 'off', leave: 'leave', x: 'extra', xoc: 'extra', xl: 'extra', cl: 'count', cc: 'count', cn: 'count', ct: 'countDark' };
 const TEXT = { hf: 'red', oc: 'red', xoc: 'red', xl: 'red', x: 'darkGreen' };
-const BOLD = new Set(['h', 'hf', 'leave', 'oc', 'xl']);
+const BOLD = new Set(['h', 'hf', 'leave', 'oc', 'xl', 'cl', 'cc', 'ct']);
 
 function download(blob, filename) {
   const a = document.createElement('a');
@@ -95,7 +96,7 @@ export function downloadRosterXlsx(model, filename, sheetName = 'Roster') {
     const s = st.get({
       b: BOLD.has(k), sz: k === 'xl' ? 9 : 10,
       color: COLORS[TEXT[k] || 'text'], fill: FILL[k] ? COLORS[FILL[k]] : null, border: 'all',
-      h: k === 'name' ? 'left' : 'center', wrap: k === 'des' || k === 'xl' || k === 'h',
+      h: k === 'name' ? 'left' : 'center', wrap: k === 'des' || k === 'xl' || k === 'h' || k === 'cl',
     });
     block(TOP + cell.r, cell.c, cell.rs, cell.cs, cell.text, s);
   }
@@ -244,10 +245,10 @@ export function downloadRosterPdf(model, filename) {
     if (FILL[c.k]) { fill(COLORS[FILL[c.k]]); rect(x, y0, w, h, 'f'); }
     stroke(COLORS.border); ops.push('0.5 w'); rect(x, y0, w, h, 'S');
     const font = BOLD.has(c.k) ? 'HB' : 'H';
-    let size = c.k === 'xl' ? Math.min(fs, 7.5) : c.k === 'h' || c.k === 'hf' ? 8 : fs;
+    let size = c.k === 'xl' || c.k === 'cl' ? Math.min(fs, 7.5) : c.k === 'h' || c.k === 'hf' ? 8 : fs;
     const color = COLORS[TEXT[c.k] || 'text'];
     const pad = 4;
-    if (c.k === 'des' || c.k === 'xl' || (c.k === 'h' && c.rs > 1)) {
+    if (c.k === 'des' || c.k === 'xl' || c.k === 'cl' || (c.k === 'h' && c.rs > 1)) {
       let lines = wrap(c.text, font, size, w - 2 * pad);
       while (lines.length * size * 1.2 > h - 2 && size > 5) { size -= 0.5; lines = wrap(c.text, font, size, w - 2 * pad); }
       const lh = size * 1.2;
