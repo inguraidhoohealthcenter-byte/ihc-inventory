@@ -3,7 +3,6 @@
 // to handle(); everything else here is platform-independent.
 import crypto from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { registerRM } from './rm.mjs';
 
 // ---------------------------------------------------------------------------
 // Database (per-request pool provided by the platform adapter)
@@ -1140,9 +1139,6 @@ route('PUT', '/roster/:section/config', async ({ user, params, body }) => {
 // ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
-// Roster Manager (weekly roster system) — see server/rm.mjs
-registerRM({ route, q, q1, tx, need, fail, str, reqStr, intOrNull, dateOrNull, bool, todayMV });
-
 export function handle(req, pool) {
   return als.run({ pool }, () => route_(req));
 }
