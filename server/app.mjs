@@ -1,0 +1,939 @@
+// Inguraidhoo Health Center - Inventory API (shared by Netlify and Cloudflare)
+// The platform adapter passes a Request and a "pool" ({ query, connect })
+// to handle(); everything else here is platform-independent.
+import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+// ---------------------------------------------------------------------------
+// Database (per-request pool provided by the platform adapter)
+// ---------------------------------------------------------------------------
+const als = new AsyncLocalStorage();
+const db = () => als.getStore().pool;
+const q = async (text, params = []) => (await db().query(text, params)).rows;
+const q1 = async (text, params = []) => (await q(text, params))[0] || null;
+
+async function tx(fn) {
+  const client = await db().connect();
+  try {
+    await client.query('begin');
+    const result = await fn({
+      q: async (t, p = []) => (await client.query(t, p)).rows,
+      q1: async (t, p = []) => (await client.query(t, p)).rows[0] || null,
+    });
+    await client.query('commit');
+    return result;
+  } catch (e) {
+    try { await client.query('rollback'); } catch {}
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+const fail = (status, message) => { throw new HttpError(status, message); };
+const json = (data, status = 200) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+  });
+
+const str = (v, max = 500) => {
+  if (v === undefined || v === null) return null;
+  const s = String(v).trim();
+  return s === '' ? null : s.slice(0, max);
+};
+const reqStr = (v, label, max = 500) => str(v, max) ?? fail(400, `${label} is required`);
+const numOrNull = (v) => {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  if (!Number.isFinite(n)) fail(400, `Invalid number: ${v}`);
+  return n;
+};
+const posNum = (v, label) => {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) fail(400, `${label} must be greater than 0`);
+  return Math.round(n * 100) / 100;
+};
+const intOrNull = (v) => {
+  if (v === undefined || v === null || v === '') return null;
+  const n = parseInt(v, 10);
+  if (!Number.isInteger(n)) fail(400, `Invalid id: ${v}`);
+  return n;
+};
+const dateOrNull = (v, label = 'Date') => {
+  const s = str(v, 10);
+  if (!s) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || isNaN(Date.parse(s))) fail(400, `${label} must be YYYY-MM-DD`);
+  return s;
+};
+const todayMV = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Indian/Maldives' }).format(new Date());
+const bool = (v) => v === true || v === 'true' || v === 1 || v === '1';
+
+// Password hashing: PBKDF2-SHA256 via Web Crypto (fits Cloudflare's free-plan
+// CPU limit). Older scrypt hashes are still accepted and upgraded on sign-in.
+const PBKDF2_ITERATIONS = 20000;
+const hex = (buf) => Buffer.from(buf).toString('hex');
+async function pbkdf2(pw, salt, iterations) {
+  const subtle = globalThis.crypto.subtle;
+  const key = await subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
+  return new Uint8Array(await subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations }, key, 256));
+}
+async function hashPassword(pw) {
+  const salt = crypto.randomBytes(16);
+  return `pbkdf2$${PBKDF2_ITERATIONS}$${hex(salt)}$${hex(await pbkdf2(pw, salt, PBKDF2_ITERATIONS))}`;
+}
+const safeEqual = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+async function verifyPassword(pw, stored) {
+  const parts = String(stored).split('$');
+  if (parts[0] === 'pbkdf2' && parts.length === 4) {
+    const iterations = parseInt(parts[1], 10);
+    if (!(iterations > 0 && iterations <= 1000000)) return false;
+    return safeEqual(await pbkdf2(pw, Buffer.from(parts[2], 'hex'), iterations), Buffer.from(parts[3], 'hex'));
+  }
+  if (parts[0] === 'scrypt' && parts.length === 3) {
+    return safeEqual(crypto.scryptSync(pw, Buffer.from(parts[1], 'hex'), 64), Buffer.from(parts[2], 'hex'));
+  }
+  return false;
+}
+function checkPasswordStrength(pw) {
+  if (typeof pw !== 'string' || pw.length < 8) fail(400, 'Password must be at least 8 characters');
+  if (pw.length > 200) fail(400, 'Password is too long');
+}
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+
+const SESSION_DAYS = 7;
+const ROLE_RANK = { viewer: 1, staff: 2, storekeeper: 3, admin: 4 };
+const ROLES = Object.keys(ROLE_RANK);
+
+async function createSession(userId) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  await q(
+    `insert into sessions(token_hash, user_id, expires_at) values ($1, $2, now() + ($3 || ' days')::interval)`,
+    [sha256(token), userId, String(SESSION_DAYS)],
+  );
+  await q(`delete from sessions where expires_at < now()`);
+  return token;
+}
+
+async function authUser(req) {
+  const h = req.headers.get('authorization') || '';
+  const m = h.match(/^Bearer\s+(.+)$/i);
+  if (!m) return null;
+  const row = await q1(
+    `select u.id, u.username, u.full_name, u.designation, u.role, u.must_change_password
+       from sessions s join users u on u.id = s.user_id
+      where s.token_hash = $1 and s.expires_at > now() and u.active`,
+    [sha256(m[1])],
+  );
+  return row;
+}
+function need(user, role) {
+  if (!user) fail(401, 'Please sign in');
+  if (ROLE_RANK[user.role] < ROLE_RANK[role]) fail(403, 'You do not have permission to do this');
+}
+
+async function getSettings() {
+  const rows = await q(`select key, value from settings`);
+  return Object.fromEntries(rows.map((r) => [r.key, r.value]));
+}
+async function warnDays() {
+  const r = await q1(`select value from settings where key = 'expiry_warning_days'`);
+  const n = parseInt(r?.value, 10);
+  return Number.isInteger(n) && n > 0 ? n : 90;
+}
+
+const KIND_PREFIX = { medicine: 'MED', consumable: 'CON', equipment: 'EQP', lab: 'LAB', office: 'OFF' };
+
+// Item list query with computed stock values
+const ITEM_SELECT = `
+  select i.id, i.code, i.name, i.category_id, c.name as category, c.kind, i.unit, i.dosage_form,
+         i.strength, i.reorder_level::float8 as reorder_level, i.track_expiry, i.storage_location,
+         i.notes, i.active,
+         coalesce(s.stock, 0)::float8 as stock,
+         coalesce(s.usable, 0)::float8 as usable_stock,
+         coalesce(s.expired, 0)::float8 as expired_stock,
+         coalesce(s.expiring, 0)::float8 as expiring_stock,
+         s.next_expiry::text as next_expiry,
+         coalesce(s.value, 0)::float8 as stock_value
+    from items i
+    join categories c on c.id = i.category_id
+    left join lateral (
+      select sum(b.qty) as stock,
+             sum(b.qty) filter (where b.expiry_date is null or b.expiry_date >= current_date) as usable,
+             sum(b.qty) filter (where b.expiry_date < current_date) as expired,
+             sum(b.qty) filter (where b.expiry_date >= current_date and b.expiry_date <= current_date + $1::int) as expiring,
+             min(b.expiry_date) filter (where b.expiry_date >= current_date and b.qty > 0) as next_expiry,
+             sum(b.qty * coalesce(b.unit_cost, 0)) as value
+        from batches b where b.item_id = i.id and b.qty > 0
+    ) s on true`;
+
+// ---------------------------------------------------------------------------
+// Stock operations (all run inside a transaction)
+// ---------------------------------------------------------------------------
+async function itemBalance(t, itemId) {
+  const r = await t.q1(`select coalesce(sum(qty),0)::float8 as bal from batches where item_id = $1`, [itemId]);
+  return r.bal;
+}
+async function lockItem(t, itemId) {
+  const item = await t.q1(`select id, name, unit, track_expiry, active from items where id = $1 for update`, [itemId]);
+  if (!item) fail(404, `Item ${itemId} not found`);
+  return item;
+}
+
+async function receiveLine(t, user, hdr, line) {
+  const itemId = intOrNull(line.item_id) ?? fail(400, 'Item is required');
+  const qty = posNum(line.qty, 'Quantity');
+  const item = await lockItem(t, itemId);
+  const batchNo = str(line.batch_no, 80) || '';
+  const expiry = dateOrNull(line.expiry_date, 'Expiry date');
+  if (item.track_expiry && !expiry) fail(400, `Expiry date is required for ${item.name}`);
+  const unitCost = numOrNull(line.unit_cost);
+  if (unitCost !== null && unitCost < 0) fail(400, 'Unit cost cannot be negative');
+
+  let batch = await t.q1(
+    `select id from batches where item_id = $1 and batch_no = $2 and expiry_date is not distinct from $3::date for update`,
+    [itemId, batchNo, expiry],
+  );
+  if (batch) {
+    await t.q(
+      `update batches set qty = qty + $2, unit_cost = coalesce($3, unit_cost), supplier_id = coalesce($4, supplier_id) where id = $1`,
+      [batch.id, qty, unitCost, hdr.supplier_id],
+    );
+  } else {
+    batch = await t.q1(
+      `insert into batches(item_id, batch_no, expiry_date, qty, unit_cost, supplier_id) values ($1,$2,$3,$4,$5,$6) returning id`,
+      [itemId, batchNo, expiry, qty, unitCost, hdr.supplier_id],
+    );
+  }
+  const bal = await itemBalance(t, itemId);
+  await t.q(
+    `insert into movements(type, movement_date, item_id, batch_id, qty, balance_after, supplier_id, reference, reason, note, user_id)
+     values ('receive', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [hdr.movement_date, itemId, batch.id, qty, bal, hdr.supplier_id, hdr.reference, hdr.reason, str(line.note) ?? hdr.note, user.id],
+  );
+  return { item_id: itemId, batch_id: batch.id, qty, balance: bal };
+}
+
+async function issueLine(t, user, hdr, line) {
+  const itemId = intOrNull(line.item_id) ?? fail(400, 'Item is required');
+  const qty = posNum(line.qty, 'Quantity');
+  const item = await lockItem(t, itemId);
+  const batchId = intOrNull(line.batch_id);
+
+  // First-expiry-first-out across usable (not expired) batches, unless a batch is chosen
+  const batches = batchId
+    ? await t.q(
+        `select id, qty::float8 as qty, expiry_date::text as expiry_date from batches
+          where id = $1 and item_id = $2 and qty > 0 and (expiry_date is null or expiry_date >= current_date) for update`,
+        [batchId, itemId])
+    : await t.q(
+        `select id, qty::float8 as qty, expiry_date::text as expiry_date from batches
+          where item_id = $1 and qty > 0 and (expiry_date is null or expiry_date >= current_date)
+          order by expiry_date asc nulls last, received_at asc, id asc for update`,
+        [itemId]);
+  const available = batches.reduce((a, b) => a + b.qty, 0);
+  if (available + 1e-9 < qty) {
+    fail(400, `Not enough usable stock of ${item.name}: ${available} ${item.unit} available, ${qty} requested` +
+      (batchId ? ' in the selected batch' : '') + '. Expired stock cannot be issued.');
+  }
+  let remaining = qty;
+  const used = [];
+  for (const b of batches) {
+    if (remaining <= 0) break;
+    const take = Math.min(b.qty, remaining);
+    remaining = Math.round((remaining - take) * 100) / 100;
+    await t.q(`update batches set qty = qty - $2 where id = $1`, [b.id, take]);
+    const bal = await itemBalance(t, itemId);
+    await t.q(
+      `insert into movements(type, movement_date, item_id, batch_id, qty, balance_after, department_id, reference, reason, note, user_id)
+       values ('issue', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [hdr.movement_date, itemId, b.id, -take, bal, hdr.department_id, hdr.reference, hdr.reason, str(line.note) ?? hdr.note, user.id],
+    );
+    used.push({ batch_id: b.id, qty: take, expiry_date: b.expiry_date });
+  }
+  return { item_id: itemId, qty, batches: used, balance: await itemBalance(t, itemId) };
+}
+
+// ---------------------------------------------------------------------------
+// Router
+// ---------------------------------------------------------------------------
+const routes = [];
+const route = (method, pattern, handler) => {
+  const keys = [];
+  const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '/?$');
+  routes.push({ method, re, keys, handler });
+};
+
+// ----- Setup & auth -----
+route('GET', '/setup', async () => {
+  const r = await q1(`select count(*)::int as n from users`);
+  return { needed: r.n === 0, center: (await getSettings()).center_name };
+});
+
+route('POST', '/setup', async ({ body }) => {
+  const username = reqStr(body.username, 'Username', 50).toLowerCase();
+  const fullName = reqStr(body.full_name, 'Full name', 120);
+  checkPasswordStrength(body.password);
+  const created = await tx(async (t) => {
+    await t.q(`lock table users in exclusive mode`);
+    const r = await t.q1(`select count(*)::int as n from users`);
+    if (r.n > 0) fail(409, 'Setup has already been completed');
+    return t.q1(
+      `insert into users(username, full_name, designation, role, password_hash) values ($1,$2,$3,'admin',$4) returning id`,
+      [username, fullName, str(body.designation, 120), await hashPassword(body.password)],
+    );
+  });
+  const token = await createSession(created.id);
+  return { token };
+});
+
+route('POST', '/login', async ({ body }) => {
+  const username = String(body.username || '').trim().toLowerCase();
+  const password = String(body.password || '');
+  const u = await q1(`select id, password_hash, active, failed_logins, locked_until > now() as locked from users where username = $1`, [username]);
+  if (u?.locked) fail(429, 'Too many failed attempts. Try again in 15 minutes or ask an admin.');
+  if (!u || !u.active || !(await verifyPassword(password, u.password_hash))) {
+    if (u) {
+      await q(
+        `update users set failed_logins = failed_logins + 1,
+                locked_until = case when failed_logins + 1 >= 5 then now() + interval '15 minutes' else locked_until end
+          where id = $1`, [u.id]);
+    }
+    fail(401, 'Wrong username or password');
+  }
+  await q(`update users set failed_logins = 0, locked_until = null, last_login_at = now() where id = $1`, [u.id]);
+  if (!String(u.password_hash).startsWith('pbkdf2$')) {
+    await q(`update users set password_hash = $2 where id = $1`, [u.id, await hashPassword(password)]);
+  }
+  return { token: await createSession(u.id) };
+});
+
+route('POST', '/logout', async ({ req }) => {
+  const m = (req.headers.get('authorization') || '').match(/^Bearer\s+(.+)$/i);
+  if (m) await q(`delete from sessions where token_hash = $1`, [sha256(m[1])]);
+  return { ok: true };
+});
+
+route('GET', '/me', async ({ user }) => {
+  need(user, 'viewer');
+  return { user, settings: await getSettings() };
+});
+
+route('POST', '/me/password', async ({ user, body }) => {
+  need(user, 'viewer');
+  const u = await q1(`select password_hash from users where id = $1`, [user.id]);
+  if (!(await verifyPassword(String(body.current_password || ''), u.password_hash))) fail(400, 'Current password is wrong');
+  checkPasswordStrength(body.new_password);
+  await q(`update users set password_hash = $2, must_change_password = false where id = $1`, [user.id, await hashPassword(body.new_password)]);
+  return { ok: true };
+});
+
+// ----- Lookups -----
+route('GET', '/meta', async ({ user }) => {
+  need(user, 'viewer');
+  const [categories, departments, suppliers, settings] = await Promise.all([
+    q(`select id, name, kind from categories order by kind, name`),
+    q(`select id, name, active from departments order by name`),
+    q(`select id, name, contact, phone, email, notes, active from suppliers order by name`),
+    getSettings(),
+  ]);
+  return { categories, departments, suppliers, settings };
+});
+
+// ----- Dashboard -----
+route('GET', '/dashboard', async ({ user }) => {
+  need(user, 'viewer');
+  const days = await warnDays();
+  const items = await q(`${ITEM_SELECT} where i.active`, [days]);
+  const low = items.filter((i) => i.usable_stock <= i.reorder_level && i.reorder_level > 0 && i.kind !== 'equipment');
+  const out = items.filter((i) => i.usable_stock <= 0 && i.kind !== 'equipment');
+  const expiring = await q(
+    `select b.id as batch_id, i.id as item_id, i.code, i.name, i.unit, b.batch_no, b.expiry_date::text as expiry_date,
+            b.qty::float8 as qty, (b.expiry_date - current_date) as days_left
+       from batches b join items i on i.id = b.item_id
+      where b.qty > 0 and b.expiry_date is not null and b.expiry_date <= current_date + $1::int and i.active
+      order by b.expiry_date limit 50`, [days]);
+  const recent = await q(
+    `select m.id, m.created_at, m.movement_date::text as movement_date, m.type, m.qty::float8 as qty, i.name as item, i.unit,
+            d.name as department, s.name as supplier, u.full_name as by_user, m.reference
+       from movements m join items i on i.id = m.item_id
+       left join departments d on d.id = m.department_id
+       left join suppliers s on s.id = m.supplier_id
+       left join users u on u.id = m.user_id
+      order by m.created_at desc, m.id desc limit 12`);
+  const month = await q1(
+    `select count(*) filter (where type='receive')::int as receipts,
+            count(*) filter (where type='issue')::int as issues
+       from movements where movement_date >= date_trunc('month', current_date)`);
+  const assets = await q1(
+    `select count(*)::int as total,
+            count(*) filter (where status in ('under_repair','out_of_order'))::int as needs_attention,
+            count(*) filter (where next_service_date is not null and next_service_date <= current_date + 30 and status <> 'condemned')::int as service_due
+       from assets`);
+  const byKind = {};
+  for (const i of items) {
+    byKind[i.kind] ??= { items: 0, value: 0 };
+    byKind[i.kind].items++;
+    byKind[i.kind].value += i.stock_value;
+  }
+  return {
+    warn_days: days,
+    totals: {
+      items: items.length,
+      stock_value: items.reduce((a, i) => a + i.stock_value, 0),
+      low_stock: low.length,
+      out_of_stock: out.length,
+      expired_batches: expiring.filter((e) => e.days_left < 0).length,
+      alerts: new Set([...low, ...out].map((i) => i.id)).size + expiring.filter((e) => e.days_left < 0).length,
+      expiring_batches: expiring.filter((e) => e.days_left >= 0).length,
+      ...month,
+    },
+    by_kind: byKind,
+    low_stock: low.sort((a, b) => a.usable_stock - b.usable_stock).slice(0, 15),
+    expiring,
+    recent,
+    assets,
+  };
+});
+
+// ----- Items -----
+route('GET', '/items', async ({ user, url }) => {
+  need(user, 'viewer');
+  const days = await warnDays();
+  const p = url.searchParams;
+  const where = [];
+  const params = [days];
+  if (p.get('q')) {
+    params.push(`%${p.get('q')}%`);
+    where.push(`(i.name ilike $${params.length} or i.code ilike $${params.length} or i.strength ilike $${params.length})`);
+  }
+  if (p.get('kind')) { params.push(p.get('kind')); where.push(`c.kind = $${params.length}`); }
+  if (p.get('category_id')) { params.push(intOrNull(p.get('category_id'))); where.push(`i.category_id = $${params.length}`); }
+  if (p.get('active') !== 'all') where.push(p.get('active') === 'no' ? 'not i.active' : 'i.active');
+  let rows = await q(`${ITEM_SELECT} ${where.length ? 'where ' + where.join(' and ') : ''} order by i.name`, params);
+  const status = p.get('status');
+  if (status === 'low') rows = rows.filter((i) => i.reorder_level > 0 && i.usable_stock <= i.reorder_level);
+  if (status === 'out') rows = rows.filter((i) => i.usable_stock <= 0);
+  if (status === 'expiring') rows = rows.filter((i) => i.expiring_stock > 0 || i.expired_stock > 0);
+  return { items: rows, warn_days: days };
+});
+
+route('GET', '/items/:id', async ({ user, params }) => {
+  need(user, 'viewer');
+  const id = intOrNull(params.id);
+  const item = await q1(`${ITEM_SELECT} where i.id = $2`, [await warnDays(), id]);
+  if (!item) fail(404, 'Item not found');
+  const batches = await q(
+    `select b.id, b.batch_no, b.expiry_date::text as expiry_date, b.qty::float8 as qty, b.unit_cost::float8 as unit_cost,
+            b.received_at, s.name as supplier, (b.expiry_date - current_date) as days_left
+       from batches b left join suppliers s on s.id = b.supplier_id
+      where b.item_id = $1 and b.qty > 0 order by b.expiry_date asc nulls last, b.received_at`, [id]);
+  const movements = await q(
+    `select m.id, m.created_at, m.movement_date::text as movement_date, m.type, m.qty::float8 as qty,
+            m.balance_after::float8 as balance_after, b.batch_no, b.expiry_date::text as expiry_date,
+            d.name as department, s.name as supplier, m.reference, m.reason, m.note, u.full_name as by_user
+       from movements m left join batches b on b.id = m.batch_id
+       left join departments d on d.id = m.department_id
+       left join suppliers s on s.id = m.supplier_id
+       left join users u on u.id = m.user_id
+      where m.item_id = $1 order by m.created_at desc, m.id desc limit 200`, [id]);
+  return { item, batches, movements };
+});
+
+function itemFields(body) {
+  return {
+    name: reqStr(body.name, 'Item name', 200),
+    category_id: intOrNull(body.category_id) ?? fail(400, 'Category is required'),
+    unit: str(body.unit, 30) || 'pcs',
+    dosage_form: str(body.dosage_form, 60),
+    strength: str(body.strength, 60),
+    reorder_level: Math.max(0, numOrNull(body.reorder_level) ?? 0),
+    track_expiry: bool(body.track_expiry),
+    storage_location: str(body.storage_location, 120),
+    notes: str(body.notes, 1000),
+  };
+}
+
+route('POST', '/items', async ({ user, body }) => {
+  need(user, 'storekeeper');
+  const f = itemFields(body);
+  const cat = await q1(`select kind from categories where id = $1`, [f.category_id]);
+  if (!cat) fail(400, 'Unknown category');
+  let code = str(body.code, 40);
+  if (!code) {
+    const prefix = KIND_PREFIX[cat.kind];
+    const r = await q1(
+      `select coalesce(max(substring(code from '^${prefix}-(\\d+)$')::int), 0) + 1 as n from items where code ~ '^${prefix}-\\d+$'`);
+    code = `${prefix}-${String(r.n).padStart(4, '0')}`;
+  }
+  try {
+    const row = await q1(
+      `insert into items(code, name, category_id, unit, dosage_form, strength, reorder_level, track_expiry, storage_location, notes)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id`,
+      [code, f.name, f.category_id, f.unit, f.dosage_form, f.strength, f.reorder_level, f.track_expiry, f.storage_location, f.notes]);
+    // Optional opening stock
+    if (numOrNull(body.opening_qty) > 0) {
+      await tx((t) => receiveLine(t, user,
+        { movement_date: todayMV(), supplier_id: null, reference: 'Opening stock', reason: 'Opening stock', note: null },
+        { item_id: row.id, qty: body.opening_qty, batch_no: body.opening_batch_no, expiry_date: body.opening_expiry, unit_cost: body.opening_unit_cost }));
+    }
+    return { id: row.id, code };
+  } catch (e) {
+    if (e.code === '23505') fail(409, `Item code ${code} already exists`);
+    throw e;
+  }
+});
+
+route('PUT', '/items/:id', async ({ user, body, params }) => {
+  need(user, 'storekeeper');
+  const f = itemFields(body);
+  const code = reqStr(body.code, 'Item code', 40);
+  try {
+    const r = await q1(
+      `update items set code=$2, name=$3, category_id=$4, unit=$5, dosage_form=$6, strength=$7, reorder_level=$8,
+              track_expiry=$9, storage_location=$10, notes=$11, active=$12, updated_at=now()
+        where id=$1 returning id`,
+      [intOrNull(params.id), code, f.name, f.category_id, f.unit, f.dosage_form, f.strength, f.reorder_level,
+        f.track_expiry, f.storage_location, f.notes, body.active === undefined ? true : bool(body.active)]);
+    if (!r) fail(404, 'Item not found');
+    return { ok: true };
+  } catch (e) {
+    if (e.code === '23505') fail(409, `Item code ${code} already exists`);
+    throw e;
+  }
+});
+
+route('DELETE', '/items/:id', async ({ user, params }) => {
+  need(user, 'admin');
+  const id = intOrNull(params.id);
+  const used = await q1(`select count(*)::int as n from movements where item_id = $1`, [id]);
+  if (used.n > 0) {
+    await q(`update items set active = false, updated_at = now() where id = $1`, [id]);
+    return { ok: true, deactivated: true };
+  }
+  await q(`delete from items where id = $1`, [id]);
+  return { ok: true, deleted: true };
+});
+
+// ----- Stock transactions -----
+function header(body) {
+  return {
+    movement_date: dateOrNull(body.movement_date, 'Date') || todayMV(),
+    supplier_id: intOrNull(body.supplier_id),
+    department_id: intOrNull(body.department_id),
+    reference: str(body.reference, 120),
+    reason: str(body.reason, 200),
+    note: str(body.note, 1000),
+  };
+}
+function lines(body) {
+  const l = Array.isArray(body.lines) ? body.lines : [];
+  if (!l.length) fail(400, 'Add at least one item');
+  if (l.length > 200) fail(400, 'Too many lines in one entry');
+  return l;
+}
+
+route('POST', '/stock/receive', async ({ user, body }) => {
+  need(user, 'storekeeper');
+  const hdr = header(body);
+  const ls = lines(body);
+  const results = await tx(async (t) => {
+    const out = [];
+    for (const l of ls) out.push(await receiveLine(t, user, hdr, l));
+    return out;
+  });
+  return { ok: true, lines: results };
+});
+
+route('POST', '/stock/issue', async ({ user, body }) => {
+  need(user, 'staff');
+  const hdr = header(body);
+  if (!hdr.department_id) fail(400, 'Choose the department / unit receiving the items');
+  const ls = lines(body);
+  const results = await tx(async (t) => {
+    const out = [];
+    for (const l of ls) out.push(await issueLine(t, user, hdr, l));
+    return out;
+  });
+  return { ok: true, lines: results };
+});
+
+// Return unused stock from a department back into a batch
+route('POST', '/stock/return', async ({ user, body }) => {
+  need(user, 'staff');
+  const hdr = header(body);
+  const batchId = intOrNull(body.batch_id) ?? fail(400, 'Batch is required');
+  const qty = posNum(body.qty, 'Quantity');
+  return tx(async (t) => {
+    const b = await t.q1(`select id, item_id from batches where id = $1 for update`, [batchId]);
+    if (!b) fail(404, 'Batch not found');
+    await lockItem(t, b.item_id);
+    await t.q(`update batches set qty = qty + $2 where id = $1`, [batchId, qty]);
+    const bal = await itemBalance(t, b.item_id);
+    await t.q(
+      `insert into movements(type, movement_date, item_id, batch_id, qty, balance_after, department_id, reference, reason, note, user_id)
+       values ('return', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [hdr.movement_date, b.item_id, batchId, qty, bal, hdr.department_id, hdr.reference, hdr.reason, hdr.note, user.id]);
+    return { ok: true, balance: bal };
+  });
+});
+
+// Physical count: set a batch to the counted quantity
+route('POST', '/stock/adjust', async ({ user, body }) => {
+  need(user, 'storekeeper');
+  const hdr = header(body);
+  const batchId = intOrNull(body.batch_id) ?? fail(400, 'Batch is required');
+  const counted = numOrNull(body.counted_qty);
+  if (counted === null || counted < 0) fail(400, 'Counted quantity must be 0 or more');
+  if (!hdr.reason) fail(400, 'Reason is required for adjustments');
+  return tx(async (t) => {
+    const b = await t.q1(`select id, item_id, qty::float8 as qty from batches where id = $1 for update`, [batchId]);
+    if (!b) fail(404, 'Batch not found');
+    await lockItem(t, b.item_id);
+    const diff = Math.round((counted - b.qty) * 100) / 100;
+    if (diff === 0) return { ok: true, unchanged: true };
+    await t.q(`update batches set qty = $2 where id = $1`, [batchId, counted]);
+    const bal = await itemBalance(t, b.item_id);
+    await t.q(
+      `insert into movements(type, movement_date, item_id, batch_id, qty, balance_after, reference, reason, note, user_id)
+       values ('adjust', $1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [hdr.movement_date, b.item_id, batchId, diff, bal, hdr.reference, hdr.reason, hdr.note, user.id]);
+    return { ok: true, diff, balance: bal };
+  });
+});
+
+// Write off expired / damaged stock
+route('POST', '/stock/dispose', async ({ user, body }) => {
+  need(user, 'storekeeper');
+  const hdr = header(body);
+  const batchId = intOrNull(body.batch_id) ?? fail(400, 'Batch is required');
+  const qty = posNum(body.qty, 'Quantity');
+  if (!hdr.reason) fail(400, 'Reason is required for disposal');
+  return tx(async (t) => {
+    const b = await t.q1(`select id, item_id, qty::float8 as qty from batches where id = $1 for update`, [batchId]);
+    if (!b) fail(404, 'Batch not found');
+    await lockItem(t, b.item_id);
+    if (qty > b.qty + 1e-9) fail(400, `Only ${b.qty} in this batch`);
+    await t.q(`update batches set qty = qty - $2 where id = $1`, [batchId, qty]);
+    const bal = await itemBalance(t, b.item_id);
+    await t.q(
+      `insert into movements(type, movement_date, item_id, batch_id, qty, balance_after, reference, reason, note, user_id)
+       values ('dispose', $1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [hdr.movement_date, b.item_id, batchId, -qty, bal, hdr.reference, hdr.reason, hdr.note, user.id]);
+    return { ok: true, balance: bal };
+  });
+});
+
+// ----- Movements ledger -----
+route('GET', '/movements', async ({ user, url }) => {
+  need(user, 'viewer');
+  const p = url.searchParams;
+  const where = [];
+  const params = [];
+  const add = (sql, v) => { params.push(v); where.push(sql.replace('?', `$${params.length}`)); };
+  if (p.get('from')) add('m.movement_date >= ?', dateOrNull(p.get('from')));
+  if (p.get('to')) add('m.movement_date <= ?', dateOrNull(p.get('to')));
+  if (p.get('type')) add('m.type = ?', p.get('type'));
+  if (p.get('item_id')) add('m.item_id = ?', intOrNull(p.get('item_id')));
+  if (p.get('department_id')) add('m.department_id = ?', intOrNull(p.get('department_id')));
+  if (p.get('kind')) add('c.kind = ?', p.get('kind'));
+  const limit = Math.min(parseInt(p.get('limit') || '500', 10) || 500, 5000);
+  const rows = await q(
+    `select m.id, m.created_at, m.movement_date::text as movement_date, m.type, m.qty::float8 as qty,
+            m.balance_after::float8 as balance_after, i.id as item_id, i.code, i.name as item, i.unit,
+            b.batch_no, b.expiry_date::text as expiry_date, d.name as department, s.name as supplier,
+            m.reference, m.reason, m.note, u.full_name as by_user
+       from movements m join items i on i.id = m.item_id join categories c on c.id = i.category_id
+       left join batches b on b.id = m.batch_id
+       left join departments d on d.id = m.department_id
+       left join suppliers s on s.id = m.supplier_id
+       left join users u on u.id = m.user_id
+      ${where.length ? 'where ' + where.join(' and ') : ''}
+      order by m.movement_date desc, m.created_at desc, m.id desc limit ${limit}`, params);
+  return { movements: rows };
+});
+
+// ----- Reports -----
+route('GET', '/reports/consumption', async ({ user, url }) => {
+  need(user, 'viewer');
+  const p = url.searchParams;
+  const from = dateOrNull(p.get('from')) ?? fail(400, 'From date is required');
+  const to = dateOrNull(p.get('to')) ?? fail(400, 'To date is required');
+  const kind = p.get('kind') || null;
+  const deptId = intOrNull(p.get('department_id'));
+  const byItem = await q(
+    `select i.id, i.code, i.name, i.unit, c.name as category, c.kind,
+            sum(-m.qty) filter (where m.type = 'issue')::float8 as issued,
+            coalesce(sum(m.qty) filter (where m.type = 'return'), 0)::float8 as returned,
+            (sum(-m.qty) filter (where m.type = 'issue') - coalesce(sum(m.qty) filter (where m.type = 'return'), 0))::float8 as net,
+            count(*) filter (where m.type = 'issue')::int as issue_count
+       from movements m join items i on i.id = m.item_id join categories c on c.id = i.category_id
+      where m.type in ('issue','return') and m.movement_date between $1 and $2
+        and ($3::text is null or c.kind = $3) and ($4::int is null or m.department_id = $4)
+      group by i.id, c.name, c.kind having sum(-m.qty) filter (where m.type = 'issue') > 0
+      order by net desc`, [from, to, kind, deptId]);
+  const byDept = await q(
+    `select coalesce(d.name, '(none)') as department, count(distinct m.item_id)::int as items,
+            count(*)::int as issues, sum(-m.qty)::float8 as total_qty
+       from movements m join items i on i.id = m.item_id join categories c on c.id = i.category_id
+       left join departments d on d.id = m.department_id
+      where m.type = 'issue' and m.movement_date between $1 and $2
+        and ($3::text is null or c.kind = $3) and ($4::int is null or m.department_id = $4)
+      group by d.name order by issues desc`, [from, to, kind, deptId]);
+  return { from, to, by_item: byItem, by_department: byDept };
+});
+
+route('GET', '/reports/expiry', async ({ user, url }) => {
+  need(user, 'viewer');
+  const days = parseInt(url.searchParams.get('days') || '', 10) || (await warnDays());
+  const rows = await q(
+    `select b.id as batch_id, i.id as item_id, i.code, i.name, i.unit, c.name as category, b.batch_no,
+            b.expiry_date::text as expiry_date, b.qty::float8 as qty, b.unit_cost::float8 as unit_cost,
+            (b.qty * coalesce(b.unit_cost,0))::float8 as value, (b.expiry_date - current_date) as days_left,
+            s.name as supplier
+       from batches b join items i on i.id = b.item_id join categories c on c.id = i.category_id
+       left join suppliers s on s.id = b.supplier_id
+      where b.qty > 0 and b.expiry_date is not null and b.expiry_date <= current_date + $1::int
+      order by b.expiry_date`, [days]);
+  return { days, batches: rows };
+});
+
+route('GET', '/reports/stock', async ({ user, url }) => {
+  need(user, 'viewer');
+  const kind = url.searchParams.get('kind');
+  const rows = await q(`${ITEM_SELECT} where i.active ${kind ? 'and c.kind = $2' : ''} order by c.kind, c.name, i.name`,
+    kind ? [await warnDays(), kind] : [await warnDays()]);
+  return { items: rows };
+});
+
+// ----- Suppliers -----
+function supplierFields(body) {
+  return [reqStr(body.name, 'Supplier name', 200), str(body.contact, 120), str(body.phone, 40), str(body.email, 120), str(body.notes, 1000)];
+}
+route('POST', '/suppliers', async ({ user, body }) => {
+  need(user, 'storekeeper');
+  try {
+    return await q1(`insert into suppliers(name, contact, phone, email, notes) values ($1,$2,$3,$4,$5) returning id`, supplierFields(body));
+  } catch (e) { if (e.code === '23505') fail(409, 'A supplier with this name already exists'); throw e; }
+});
+route('PUT', '/suppliers/:id', async ({ user, body, params }) => {
+  need(user, 'storekeeper');
+  try {
+    await q(`update suppliers set name=$2, contact=$3, phone=$4, email=$5, notes=$6, active=$7 where id=$1`,
+      [intOrNull(params.id), ...supplierFields(body), body.active === undefined ? true : bool(body.active)]);
+    return { ok: true };
+  } catch (e) { if (e.code === '23505') fail(409, 'A supplier with this name already exists'); throw e; }
+});
+
+// ----- Departments & categories (admin) -----
+route('POST', '/departments', async ({ user, body }) => {
+  need(user, 'admin');
+  try { return await q1(`insert into departments(name) values ($1) returning id`, [reqStr(body.name, 'Name', 120)]); }
+  catch (e) { if (e.code === '23505') fail(409, 'Already exists'); throw e; }
+});
+route('PUT', '/departments/:id', async ({ user, body, params }) => {
+  need(user, 'admin');
+  await q(`update departments set name=$2, active=$3 where id=$1`, [intOrNull(params.id), reqStr(body.name, 'Name', 120), body.active === undefined ? true : bool(body.active)]);
+  return { ok: true };
+});
+route('POST', '/categories', async ({ user, body }) => {
+  need(user, 'admin');
+  if (!KIND_PREFIX[body.kind]) fail(400, 'Choose a valid type');
+  try { return await q1(`insert into categories(name, kind) values ($1,$2) returning id`, [reqStr(body.name, 'Name', 120), body.kind]); }
+  catch (e) { if (e.code === '23505') fail(409, 'Already exists'); throw e; }
+});
+route('PUT', '/categories/:id', async ({ user, body, params }) => {
+  need(user, 'admin');
+  if (!KIND_PREFIX[body.kind]) fail(400, 'Choose a valid type');
+  await q(`update categories set name=$2, kind=$3 where id=$1`, [intOrNull(params.id), reqStr(body.name, 'Name', 120), body.kind]);
+  return { ok: true };
+});
+
+// ----- Settings (admin) -----
+route('PUT', '/settings', async ({ user, body }) => {
+  need(user, 'admin');
+  const allowed = ['center_name', 'center_address', 'expiry_warning_days'];
+  for (const k of allowed) {
+    if (body[k] === undefined) continue;
+    let v = str(body[k], 300) ?? '';
+    if (k === 'expiry_warning_days') {
+      const n = parseInt(v, 10);
+      if (!(n >= 1 && n <= 730)) fail(400, 'Expiry warning days must be between 1 and 730');
+      v = String(n);
+    }
+    await q(`insert into settings(key, value) values ($1,$2) on conflict (key) do update set value = excluded.value`, [k, v]);
+  }
+  return { ok: true };
+});
+
+// ----- Users (admin) -----
+route('GET', '/users', async ({ user }) => {
+  need(user, 'admin');
+  return { users: await q(`select id, username, full_name, designation, role, active, last_login_at, created_at, locked_until > now() as locked from users order by full_name`) };
+});
+route('POST', '/users', async ({ user, body }) => {
+  need(user, 'admin');
+  const role = ROLES.includes(body.role) ? body.role : fail(400, 'Choose a valid role');
+  checkPasswordStrength(body.password);
+  const username = reqStr(body.username, 'Username', 50).toLowerCase();
+  if (!/^[a-z0-9._-]{3,50}$/.test(username)) fail(400, 'Username: 3+ characters, letters, numbers, dot, dash or underscore');
+  try {
+    return await q1(
+      `insert into users(username, full_name, designation, role, password_hash, must_change_password) values ($1,$2,$3,$4,$5,true) returning id`,
+      [username, reqStr(body.full_name, 'Full name', 120), str(body.designation, 120), role, await hashPassword(body.password)]);
+  } catch (e) { if (e.code === '23505') fail(409, 'Username already taken'); throw e; }
+});
+route('PUT', '/users/:id', async ({ user, body, params }) => {
+  need(user, 'admin');
+  const id = intOrNull(params.id);
+  const role = ROLES.includes(body.role) ? body.role : fail(400, 'Choose a valid role');
+  const active = body.active === undefined ? true : bool(body.active);
+  if (id === user.id && (role !== 'admin' || !active)) fail(400, 'You cannot remove your own admin access');
+  await tx(async (t) => {
+    await t.q(`update users set full_name=$2, designation=$3, role=$4, active=$5 where id=$1`,
+      [id, reqStr(body.full_name, 'Full name', 120), str(body.designation, 120), role, active]);
+    const admins = await t.q1(`select count(*)::int as n from users where role='admin' and active`);
+    if (admins.n < 1) fail(400, 'At least one active admin is required');
+    if (body.new_password) {
+      checkPasswordStrength(body.new_password);
+      await t.q(`update users set password_hash=$2, must_change_password=true, failed_logins=0, locked_until=null where id=$1`, [id, await hashPassword(body.new_password)]);
+      await t.q(`delete from sessions where user_id=$1`, [id]);
+    }
+    if (!active) await t.q(`delete from sessions where user_id=$1`, [id]);
+    if (body.unlock) await t.q(`update users set failed_logins=0, locked_until=null where id=$1`, [id]);
+  });
+  return { ok: true };
+});
+
+// ----- Equipment / assets -----
+const ASSET_STATUSES = ['in_use', 'in_store', 'under_repair', 'out_of_order', 'condemned'];
+const ASSET_SELECT = `
+  select a.id, a.asset_tag, a.name, a.category_id, c.name as category, a.model, a.serial_no, a.manufacturer,
+         a.department_id, d.name as department, a.location, a.status, a.condition,
+         a.purchase_date::text as purchase_date, a.purchase_cost::float8 as purchase_cost, a.supplier_id, s.name as supplier,
+         a.warranty_until::text as warranty_until, a.last_service_date::text as last_service_date,
+         a.next_service_date::text as next_service_date, (a.next_service_date - current_date) as service_days_left,
+         a.notes, a.updated_at
+    from assets a left join categories c on c.id = a.category_id
+    left join departments d on d.id = a.department_id
+    left join suppliers s on s.id = a.supplier_id`;
+
+route('GET', '/assets', async ({ user, url }) => {
+  need(user, 'viewer');
+  const p = url.searchParams;
+  const where = [];
+  const params = [];
+  if (p.get('q')) { params.push(`%${p.get('q')}%`); where.push(`(a.name ilike $1 or a.asset_tag ilike $1 or a.serial_no ilike $1 or a.model ilike $1)`); }
+  if (p.get('status')) { params.push(p.get('status')); where.push(`a.status = $${params.length}`); }
+  if (p.get('department_id')) { params.push(intOrNull(p.get('department_id'))); where.push(`a.department_id = $${params.length}`); }
+  if (p.get('service_due')) where.push(`a.next_service_date <= current_date + 30 and a.status <> 'condemned'`);
+  return { assets: await q(`${ASSET_SELECT} ${where.length ? 'where ' + where.join(' and ') : ''} order by a.asset_tag`, params) };
+});
+route('GET', '/assets/:id', async ({ user, params }) => {
+  need(user, 'viewer');
+  const id = intOrNull(params.id);
+  const asset = await q1(`${ASSET_SELECT} where a.id = $1`, [id]);
+  if (!asset) fail(404, 'Equipment not found');
+  const logs = await q(`select l.id, l.created_at, l.event, l.note, u.full_name as by_user from asset_logs l left join users u on u.id = l.user_id where l.asset_id = $1 order by l.created_at desc`, [id]);
+  return { asset, logs };
+});
+function assetFields(body) {
+  const status = body.status || 'in_use';
+  if (!ASSET_STATUSES.includes(status)) fail(400, 'Invalid status');
+  const cost = numOrNull(body.purchase_cost);
+  return [
+    reqStr(body.name, 'Equipment name', 200), intOrNull(body.category_id), str(body.model, 120), str(body.serial_no, 120),
+    str(body.manufacturer, 120), intOrNull(body.department_id), str(body.location, 120), status, str(body.condition, 120),
+    dateOrNull(body.purchase_date, 'Purchase date'), cost, intOrNull(body.supplier_id), dateOrNull(body.warranty_until, 'Warranty date'),
+    dateOrNull(body.last_service_date, 'Last service date'), dateOrNull(body.next_service_date, 'Next service date'), str(body.notes, 2000),
+  ];
+}
+route('POST', '/assets', async ({ user, body }) => {
+  need(user, 'storekeeper');
+  const f = assetFields(body);
+  let tag = str(body.asset_tag, 60);
+  if (!tag) {
+    const r = await q1(`select coalesce(max(substring(asset_tag from '^IHC-EQ-(\\d+)$')::int), 0) + 1 as n from assets where asset_tag ~ '^IHC-EQ-\\d+$'`);
+    tag = `IHC-EQ-${String(r.n).padStart(4, '0')}`;
+  }
+  try {
+    const row = await q1(
+      `insert into assets(asset_tag, name, category_id, model, serial_no, manufacturer, department_id, location, status, condition,
+                          purchase_date, purchase_cost, supplier_id, warranty_until, last_service_date, next_service_date, notes)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) returning id`, [tag, ...f]);
+    await q(`insert into asset_logs(asset_id, event, note, user_id) values ($1, 'Registered', null, $2)`, [row.id, user.id]);
+    return { id: row.id, asset_tag: tag };
+  } catch (e) { if (e.code === '23505') fail(409, `Asset tag ${tag} already exists`); throw e; }
+});
+route('PUT', '/assets/:id', async ({ user, body, params }) => {
+  need(user, 'storekeeper');
+  const id = intOrNull(params.id);
+  const f = assetFields(body);
+  const tag = reqStr(body.asset_tag, 'Asset tag', 60);
+  const before = await q1(`select status, department_id from assets where id = $1`, [id]);
+  if (!before) fail(404, 'Equipment not found');
+  try {
+    await q(
+      `update assets set asset_tag=$2, name=$3, category_id=$4, model=$5, serial_no=$6, manufacturer=$7, department_id=$8, location=$9,
+              status=$10, condition=$11, purchase_date=$12, purchase_cost=$13, supplier_id=$14, warranty_until=$15,
+              last_service_date=$16, next_service_date=$17, notes=$18, updated_at=now() where id=$1`, [id, tag, ...f]);
+  } catch (e) { if (e.code === '23505') fail(409, `Asset tag ${tag} already exists`); throw e; }
+  if (before.status !== f[7]) {
+    await q(`insert into asset_logs(asset_id, event, note, user_id) values ($1, $2, $3, $4)`,
+      [id, `Status: ${before.status.replace(/_/g, ' ')} → ${f[7].replace(/_/g, ' ')}`, str(body.change_note), user.id]);
+  }
+  if ((before.department_id ?? null) !== (f[5] ?? null)) {
+    const d = f[5] ? await q1(`select name from departments where id=$1`, [f[5]]) : null;
+    await q(`insert into asset_logs(asset_id, event, note, user_id) values ($1, $2, $3, $4)`,
+      [id, `Moved to ${d?.name || 'no department'}`, str(body.change_note), user.id]);
+  }
+  return { ok: true };
+});
+route('POST', '/assets/:id/log', async ({ user, body, params }) => {
+  need(user, 'staff');
+  const id = intOrNull(params.id);
+  const event = reqStr(body.event, 'Event', 120);
+  await q(`insert into asset_logs(asset_id, event, note, user_id) values ($1,$2,$3,$4)`, [id, event, str(body.note, 2000), user.id]);
+  if (bool(body.is_service)) {
+    const next = dateOrNull(body.next_service_date, 'Next service date');
+    await q(`update assets set last_service_date = current_date, next_service_date = coalesce($2, next_service_date), updated_at = now() where id = $1`, [id, next]);
+  }
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+export function handle(req, pool) {
+  return als.run({ pool }, () => route_(req));
+}
+async function route_(req) {
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/^\/api/, '') || '/';
+  try {
+    const match = routes.find((r) => r.method === req.method && r.re.test(path));
+    if (!match) return json({ error: 'Not found' }, 404);
+    const m = path.match(match.re);
+    const params = Object.fromEntries(match.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+    let body = {};
+    if (req.method !== 'GET' && req.method !== 'DELETE') {
+      const text = await req.text();
+      if (text.length > 1_000_000) fail(413, 'Request too large');
+      try { body = text ? JSON.parse(text) : {}; } catch { fail(400, 'Invalid JSON'); }
+    }
+    const user = await authUser(req);
+    const result = await match.handler({ req, url, params, body, user });
+    return json(result);
+  } catch (e) {
+    if (e instanceof HttpError) return json({ error: e.message }, e.status);
+    console.error(e);
+    if (e.code === '23503') return json({ error: 'This record is linked to other data and cannot be changed that way' }, 409);
+    return json({ error: 'Server error. Please try again.' }, 500);
+  }
+}
