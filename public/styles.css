@@ -244,6 +244,11 @@ table.roster.editing button.r-cell:focus-visible { outline: 2px solid var(--bran
 .shift-picker .sp-clear { color: var(--muted); }
 .shift-picker .sp-other { font-weight: 500; font-size: .8rem; color: var(--muted); }
 .shift-picker .sp-input { width: 110px; margin: 6px; padding: 5px 7px; }
+.shift-picker .sp-no { opacity: .35; cursor: not-allowed; text-decoration: line-through; }
+table.roster td.r-bad { box-shadow: inset 0 0 0 2px #d0021b; background-image: linear-gradient(rgba(208,2,27,.12), rgba(208,2,27,.12)); }
+.rule-warn { background: var(--bad-soft); color: #7a1d14; border: 1px solid #f1b7ae; border-radius: var(--radius); padding: 10px 14px; margin-bottom: 14px; font-size: .88rem; }
+.rule-warn ul { margin: 6px 0 0 18px; padding: 0; }
+@media print { table.roster td.r-bad { box-shadow: none; background-image: none; } }
 .shift-picker .sp-head { padding: 5px 10px; font-size: .75rem; color: var(--muted); text-align: center; border-bottom: 1px solid rgba(0,0,0,.15); }
 .roster-legend { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; margin: 16px 0 6px; }
 .roster-legend table { width: auto; min-width: 200px; border: 1.5px solid #333; }

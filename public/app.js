@@ -1289,7 +1289,7 @@ function rosterCellsView(d, r) {
         i += n; continue;
       }
     }
-    out.push(html`<td class="${rosterClass(v)} ${dayIndex(d.days[i]) === 5 ? 'r-fri' : ''}">${v}</td>`);
+    out.push(html`<td class="${rosterClass(v)} ${dayIndex(d.days[i]) === 5 ? 'r-fri' : ''}" data-rk="${r.key}" data-rd="${d.days[i]}">${v}</td>`);
     i++;
   }
   return out;
@@ -1315,7 +1315,7 @@ function rosterSheet(d, edit) {
                  <td class="r-name">${r.name}${r.inactive ? html` <span class="small muted">(left)</span>` : ''}${edit ? html`<button class="r-fill no-print" data-fill="${r.key}" title="Fill the whole week">⋯</button>` : ''}</td>`
           : r.labelSpan ? html`<td colspan="2" rowspan="${r.labelSpan}" class="r-xlabel">${r.label}${edit ? html`<button class="r-fill no-print" data-fill="${r.key}" title="Fill the whole week">⋯</button>` : ''}</td>` : ''}
         ${edit
-          ? d.days.map((day) => { const v = d.cells[r.key]?.[day] || ''; return html`<td class="r-in ${rosterClass(v)} ${dayIndex(day) === 5 ? 'r-fri' : ''}">${r.kind === 'staff' || r.kind === 'extra'
+          ? d.days.map((day) => { const v = d.cells[r.key]?.[day] || ''; return html`<td class="r-in ${rosterClass(v)} ${dayIndex(day) === 5 ? 'r-fri' : ''}" data-rk="${r.key}" data-rd="${day}">${r.kind === 'staff' || r.kind === 'extra'
             ? html`<button type="button" class="r-cell" data-k="${r.key}" data-d="${day}" data-des="${r.designation || ''}" ${r.kind === 'extra' ? raw(`data-pick="${r.oncall ? 'oncall' : 'release'}" data-after="${esc(r.after)}"`) : ''} aria-label="${r.name || r.label || 'On call'} ${day}: ${v || 'empty'}">${v || '\u00a0'}</button>`
             : html`<input data-k="${r.key}" data-d="${day}" value="${v}" list="rcodes" maxlength="40" autocomplete="off" aria-label="${r.label || 'Row'} ${day}">`}</td>`; })
           : rosterCellsView(d, r)}
@@ -1370,6 +1370,127 @@ const rosterFile = (d, ext) => `ihc-roster-${d.section === 'doctors' ? 'cso' : d
 function exportRoster(d) { downloadRosterXlsx(rosterModel(d), rosterFile(d, 'xlsx'), `Roster ${d.week_start}`); }
 function exportRosterPdf(d) { downloadRosterPdf(rosterModel(d), rosterFile(d, 'pdf')); }
 
+// ----- Smart roster: night rule and auto-fill -----
+const shiftBase = (v) => String(v || '').toUpperCase().replace(/[^A-Z]/g, '');
+const isWorkShift = (v) => { const b = shiftBase(v); return !!b && b !== 'OFF' && !LEAVE_NAMES[b]; };
+// After a Night (00:00–08:00) nobody may work Morning, Evening or the Friday shift the next day.
+const AFTER_NIGHT_BLOCKED = new Set(['M', 'E', 'F']);
+const breaksNightRule = (before, v) => shiftBase(before) === 'N' && AFTER_NIGHT_BLOCKED.has(shiftBase(v));
+const SHIFT_WORD = { M: 'Morning', E: 'Evening', F: 'Friday shift' };
+const dayBefore = (d, k, day) => {
+  const i = d.days.indexOf(day);
+  return i > 0 ? d.cells[k]?.[d.days[i - 1]] || '' : d.prev_cells?.[k]?.[d.prev_days?.[6]] || '';
+};
+function rosterRuleIssues(d) {
+  const out = new Map(); // 'rowkey|day' -> message
+  for (const s of d.staff) {
+    const k = 's' + s.id;
+    for (const day of d.days) {
+      const v = d.cells[k]?.[day] || '';
+      if (breaksNightRule(dayBefore(d, k, day), v)) out.set(`${k}|${day}`, `${s.name}: ${SHIFT_WORD[shiftBase(v)]} on ${fmtDate(day)} straight after a Night shift`);
+    }
+  }
+  return out;
+}
+
+// Fill the empty boxes of this week using last week as the guide:
+//  - each group (designation) needs the same shifts each day as on the same weekday last week
+//  - everyone keeps about the same number of days off as last week; leave already entered is kept
+//  - shifts rotate (nobody gets exactly last week's pattern if it can be avoided), nights are shared out
+//  - never M/E/F the day after N, at most 2 nights in a row, and avoid Evening → Morning
+function autoFillWeek(d) {
+  const days = d.days, pdays = d.prev_days || [];
+  const fills = [], gaps = [], notes = [];
+  const people = d.staff.filter((s) => s.active);
+  const weekNo = Math.floor(Date.parse(d.week_start + 'T00:00:00Z') / 6048e5);
+  for (const g of [...new Set(people.map((p) => p.designation))]) {
+    const ps = people.filter((p) => p.designation === g);
+    const key = (p) => 's' + p.id;
+    const prev = (p, i) => d.prev_cells?.[key(p)]?.[pdays[i]] || '';
+    const cur = (p, i) => d.cells[key(p)]?.[days[i]] || '';
+    if (!ps.some((p) => pdays.some((_, i) => prev(p, i)))) { notes.push(`${g}: last week is empty, so there was nothing to copy from.`); continue; }
+    if (ps.every((p) => days.every((_, i) => cur(p, i)))) continue; // already complete
+    const need = pdays.map((_, i) => {
+      const m = new Map();
+      ps.forEach((p) => { const v = prev(p, i); if (isWorkShift(v)) m.set(v, (m.get(v) || 0) + 1); });
+      return m;
+    });
+    const offsOf = (p) => pdays.filter((_, i) => shiftBase(prev(p, i)) === 'OFF').length;
+    const onLeave = (p) => pdays.filter((_, i) => isLeave(prev(p, i))).length >= 3;
+    const regular = ps.filter((p) => !onLeave(p));
+    const avgOff = regular.length ? Math.round(regular.reduce((a, p) => a + offsOf(p), 0) / regular.length) : 1;
+    const st = new Map(ps.map((p, idx) => {
+      let run = 0;
+      for (let i = 6; i >= 0 && shiftBase(prev(p, i)) === 'N'; i--) run++;
+      const fixedOff = days.filter((_, i) => cur(p, i) && !isWorkShift(cur(p, i))).length;
+      const offTarget = Math.max(1, onLeave(p) ? avgOff : offsOf(p));
+      return [p.id, {
+        last: prev(p, 6), nightRun: run, worked: 0, nights: 0,
+        prevNights: pdays.filter((_, i) => shiftBase(prev(p, i)) === 'N').length,
+        workTarget: Math.max(0, 7 - Math.max(offTarget, fixedOff)), order: (idx + weekNo) % ps.length, today: null,
+      }];
+    }));
+    const RANK = (c) => ({ N: 0, E: 1, F: 2, M: 9 }[shiftBase(c)] ?? 5); // hardest shifts first
+    days.forEach((day, i) => {
+      const left = new Map(need[i]);
+      const free = [];
+      for (const p of ps) {
+        const v = cur(p, i), s = st.get(p.id);
+        s.today = v || null;
+        if (v) { if (left.has(v)) left.set(v, left.get(v) - 1); } else free.push(p);
+      }
+      const workAhead = (p) => days.slice(i + 1).filter((_, j) => isWorkShift(cur(p, i + 1 + j))).length;
+      const freeAhead = (p) => days.slice(i).filter((_, j) => !cur(p, i + j)).length;
+      const stillNeeds = (p) => { const s = st.get(p.id); return s.workTarget - s.worked - workAhead(p); };
+      const slots = [...left.entries()].filter(([, n]) => n > 0).sort((a, b) => RANK(a[0]) - RANK(b[0]));
+      for (const [code, n] of slots) {
+        for (let k = 0; k < n; k++) {
+          let best = null, bestScore = Infinity;
+          for (const p of free) {
+            const s = st.get(p.id), b = shiftBase(code);
+            if (s.today || breaksNightRule(s.last, code) || (b === 'N' && s.nightRun >= 2)) continue;
+            const needs = stillNeeds(p);
+            let score = needs <= 0 ? 50 : -20 * needs / Math.max(1, freeAhead(p));
+            if (b === 'N') score += 6 * s.nights + 2 * s.prevNights - (shiftBase(s.last) === 'N' ? 15 : 0);
+            if (code === prev(p, i)) score += 3;
+            if (b === 'M' && shiftBase(s.last) === 'E') score += 4;
+            score += s.order * 0.01;
+            if (score < bestScore) { best = p; bestScore = score; }
+          }
+          if (!best) { gaps.push(`${g}: ${DOW[dayIndex(day)]} ${fmtDate(day)} needs one more ${code}`); continue; }
+          st.get(best.id).today = code;
+          fills.push({ row_key: key(best), date: day, value: code });
+        }
+      }
+      // people not needed for a shift: day off, unless they must work to reach their usual number of work days
+      for (const p of free) {
+        const s = st.get(p.id);
+        if (s.today) continue;
+        const needs = stillNeeds(p);
+        const extra = needs > 0 && needs / Math.max(1, freeAhead(p)) >= 0.75
+          ? ['M', 'E', 'N'].find((c) => !breaksNightRule(s.last, c) && !(c === 'N' && s.nightRun >= 2)) : null;
+        s.today = extra || 'OFF';
+        fills.push({ row_key: key(p), date: day, value: s.today });
+      }
+      for (const p of ps) {
+        const s = st.get(p.id);
+        if (isWorkShift(s.today)) s.worked++;
+        if (shiftBase(s.today) === 'N') { s.nights++; s.nightRun++; } else s.nightRun = 0;
+        s.last = s.today;
+      }
+    });
+  }
+  // On-call rows: same person as on the same weekday last week
+  for (const r of rosterRows(d).filter((x) => x.kind === 'extra' && x.oncall)) {
+    days.forEach((day, i) => {
+      const before = d.prev_cells?.[r.key]?.[pdays[i]];
+      if (before && !d.cells[r.key]?.[day]) fills.push({ row_key: r.key, date: day, value: before });
+    });
+  }
+  return { fills, gaps, notes };
+}
+let lastAutoFill = null; // { section, week, cells } — for "Undo auto-fill"
+
 PAGES.roster = async (view, { id, query }) => {
   const section = ROSTERS[id] ? id : 'hca';
   const edit = query.get('edit') === '1';
@@ -1398,14 +1519,31 @@ PAGES.roster = async (view, { id, query }) => {
       </div>
     </div>
     ${editing ? html`<div class="panel-body roster-tools">
-      <span class="small muted">Click a box and pick the shift — it saves by itself. Arrow keys move; typing a letter jumps to that shift. “⋯” fills a whole week (e.g. AL).</span>
+      <span class="small muted">Click a box and pick the shift — it saves by itself. Enter leave first, then use <strong>Auto-fill week</strong>. After a Night, Morning and Evening are not allowed.</span>
       <div class="spacer" style="flex:1"></div>
+      <button class="btn small primary" id="autoFill">✨ Auto-fill week</button>
+      ${lastAutoFill && lastAutoFill.section === section && lastAutoFill.week === d.week_start ? html`<button class="btn small" id="undoFill">↶ Undo auto-fill</button>` : ''}
       <button class="btn small" id="copyPrev">Copy last week</button>
       <button class="btn small" id="clearWk">Clear week</button>
       <button class="btn small" id="staffBtn">Staff list</button>
       <button class="btn small" id="cfgBtn">Roster settings</button>
     </div>` : ''}</div>
+    <div id="ruleBox" class="no-print"></div>
     <div class="panel"><div class="panel-body">${rosterSheet(d, editing)}</div></div>`.s;
+
+  // Night-rule check: mark broken boxes in red and list them
+  const refreshRules = () => {
+    const issues = rosterRuleIssues(d);
+    $$('[data-rk]', view).forEach((td) => {
+      const msg = issues.get(`${td.dataset.rk}|${td.dataset.rd}`);
+      td.classList.toggle('r-bad', !!msg);
+      if (msg) td.title = msg; else td.removeAttribute('title');
+    });
+    const box = $('#ruleBox', view);
+    box.innerHTML = issues.size ? html`<div class="rule-warn"><strong>⚠ ${issues.size} night-rule problem${issues.size === 1 ? '' : 's'}</strong> — nobody should work Morning or Evening the day after a Night shift:
+      <ul>${[...issues.values()].slice(0, 8).map((m) => html`<li>${m}</li>`)}</ul>${issues.size > 8 ? html`<div class="small">…and ${issues.size - 8} more (marked in red).</div>` : ''}</div>`.s : '';
+  };
+  refreshRules();
 
   $$('[data-sec]', view).forEach((b) => b.onclick = () => { location.hash = link({ section: b.dataset.sec }); });
   $('#wk', view).onchange = (e) => { if (e.target.value) location.hash = link({ week: e.target.value }); };
@@ -1442,6 +1580,7 @@ PAGES.roster = async (view, { id, query }) => {
       (d.cells[k] ||= {})[day] = r.value;
       if (el.tagName === 'BUTTON') { el.textContent = r.value || '\u00a0'; el.setAttribute('aria-label', `${day}: ${r.value || 'empty'}`); } else el.value = r.value;
       td.className = tdClass(r.value, day);
+      refreshRules();
     } catch (e) {
       if (el.tagName === 'BUTTON') el.textContent = before || '\u00a0'; else el.value = before;
       td.className = tdClass(before, day) + ' r-err';
@@ -1453,12 +1592,16 @@ PAGES.roster = async (view, { id, query }) => {
     if (el.tagName === 'BUTTON') {
       const list = el.dataset.pick === 'oncall' ? onCallNames : el.dataset.pick === 'release' ? releaseNames(el.dataset.after) : null;
       const then = el.dataset.pick === 'release' ? RELEASE_SHIFTS : null;
-      el.onclick = () => openShiftPicker(el, section, (v) => saveCell(el, v), '', list, then);
+      const open = (typed) => {
+        el.dataset.afterNight = el.dataset.pick ? '' : shiftBase(dayBefore(d, el.dataset.k, el.dataset.d)) === 'N' ? '1' : '';
+        openShiftPicker(el, section, (v) => saveCell(el, v), typed, list, then);
+      };
+      el.onclick = () => open('');
       el.addEventListener('keydown', (e) => {
         const step = { ArrowDown: 7, ArrowUp: -7, ArrowRight: 1, ArrowLeft: -1 }[e.key];
         if (step) { e.preventDefault(); moveFrom(el, step); return; }
         if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); saveCell(el, ''); return; }
-        if (/^[a-z]$/i.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); openShiftPicker(el, section, (v) => saveCell(el, v), e.key, list, then); }
+        if (/^[a-z]$/i.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); open(e.key); }
       });
       return;
     }
@@ -1482,6 +1625,27 @@ PAGES.roster = async (view, { id, query }) => {
     $('[data-a=c]', m.el).onclick = m.close;
     $('[data-a=clear]', m.el).onclick = (e) => busy(e.target, () => go(''));
     $('[data-a=s]', m.el).onclick = (e) => busy(e.target, () => go($('#fv', m.el).value));
+  });
+  $('#autoFill', view).onclick = async (e) => {
+    if (!(await confirmBox('Auto-fill this week',
+      'Fills the empty boxes of this week using last week as a guide: the same number of people on each shift every day, shifts rotated between staff, everyone gets their days off, and nobody works Morning or Evening the day after a Night. Leave and anything you have already entered stay as they are. You can change any box afterwards.',
+      'Auto-fill'))) return;
+    busy(e.target, async () => {
+      const { fills, gaps, notes } = autoFillWeek(d);
+      if (!fills.length) { modal('Auto-fill', html`<p>Nothing to fill.</p>${notes.map((n) => html`<p class="small muted">${n}</p>`)}`); return; }
+      const r = await PUT(`/roster/${section}/bulk`, { cells: fills, only_empty: true });
+      lastAutoFill = { section, week: d.week_start, cells: fills };
+      await route();
+      if (gaps.length || notes.length) {
+        modal('Auto-fill done — please check', html`<p>${r.saved} boxes filled.</p>
+          ${gaps.length ? html`<p><strong>Not enough people for these shifts</strong> (someone is on leave or the night rule blocked it):</p><ul>${gaps.map((x) => html`<li>${x}</li>`)}</ul>` : ''}
+          ${notes.map((n) => html`<p class="small muted">${n}</p>`)}`);
+      } else toast(`${r.saved} boxes filled — check and adjust if needed`, 'ok');
+    });
+  };
+  if ($('#undoFill', view)) $('#undoFill', view).onclick = (e) => busy(e.target, async () => {
+    await PUT(`/roster/${section}/bulk`, { cells: lastAutoFill.cells.map((c) => ({ ...c, value: '' })) });
+    lastAutoFill = null; toast('Auto-fill undone', 'ok'); route();
   });
   $('#copyPrev', view).onclick = async (e) => {
     if (!(await confirmBox('Copy last week', `Copy the roster of ${fmtDate(addDays(d.week_start, -7))} – ${fmtDate(addDays(d.week_start, -1))} into this week? Anything already entered this week will be replaced.`, 'Copy'))) return;
@@ -1513,7 +1677,9 @@ function openShiftPicker(anchor, section, onPick, typed = '', names = null, then
   const box = document.createElement('div');
   box.className = 'shift-picker';
   box.setAttribute('role', 'listbox');
-  box.innerHTML = html`<button type="button" class="sp-opt sp-clear" data-v="" title="Clear">–</button>${codes.map((c) => html`<button type="button" class="sp-opt ${c === current ? 'sp-cur' : ''}" data-v="${c}" style="background:${names ? '#ddebf7' : shiftColor(c)}">${c}</button>`)}<button type="button" class="sp-opt sp-other" data-other>Other…</button>`.s;
+  const afterNight = !names && anchor.dataset.afterNight === '1';
+  const blocked = (c) => afterNight && AFTER_NIGHT_BLOCKED.has(shiftBase(c));
+  box.innerHTML = html`${afterNight ? html`<div class="sp-head">After a Night: no M / E</div>` : ''}<button type="button" class="sp-opt sp-clear" data-v="" title="Clear">–</button>${codes.map((c) => html`<button type="button" class="sp-opt ${c === current ? 'sp-cur' : ''} ${blocked(c) ? 'sp-no' : ''}" data-v="${c}" ${blocked(c) ? raw('disabled title="Not allowed the day after a Night shift"') : ''} style="background:${names ? '#ddebf7' : shiftColor(c)}">${c}</button>`)}<button type="button" class="sp-opt sp-other" data-other>Other…</button>`.s;
   document.body.appendChild(box);
   const r = anchor.getBoundingClientRect();
   box.style.minWidth = Math.max(r.width, 64) + 'px';
@@ -1521,7 +1687,7 @@ function openShiftPicker(anchor, section, onPick, typed = '', names = null, then
   const top = window.innerHeight - r.bottom > h + 8 || r.top < h ? r.bottom + 2 : r.top - h - 2;
   box.style.top = Math.max(4, top) + 'px';
   box.style.left = Math.min(window.innerWidth - box.offsetWidth - 4, Math.max(4, r.left)) + 'px';
-  let opts = $$('.sp-opt', box);
+  let opts = $$('.sp-opt:not([disabled])', box);
   const close = (refocus = true) => {
     box.remove(); document.removeEventListener('mousedown', outside, true); window.removeEventListener('scroll', onScroll, true); window.removeEventListener('resize', onScroll);
     closePicker = null; if (refocus) anchor.focus();
