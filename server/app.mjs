@@ -977,6 +977,23 @@ async function checkRowKey(section, key) {
 }
 const cellValue = (v) => (v == null ? '' : String(v).replace(/\s+/g, ' ').trim().slice(0, 40));
 
+// Who is on leave on one day, from all duty rosters (for the dashboard)
+const ROSTER_LEAVE_TYPES = { AL: 'Annual Leave', SL: 'Sick Leave', ML: 'Maternity Leave', PL: 'Paternity Leave', FRL: 'Family Responsibility Leave', SPL: 'Special Leave' };
+route('GET', '/roster-leave', async ({ user, url }) => {
+  need(user, 'viewer');
+  const date = dateOrNull(url.searchParams.get('date')) || todayMV();
+  const rows = await q(
+    `select s.section, s.name, s.designation, e.value
+       from roster_entries e join roster_staff s on e.row_key = 's' || s.id and s.section = e.section
+      where e.duty_date = $1 and s.active order by s.section, s.sort_order, s.name`, [date]);
+  const people = rows.map((r) => ({ ...r, code: String(r.value || '').toUpperCase().replace(/[^A-Z]/g, '') }))
+    .filter((r) => ROSTER_LEAVE_TYPES[r.code])
+    .map((r) => ({ roster: ROSTER_SECTIONS[r.section] || r.section, section: r.section, name: r.name, designation: r.designation, code: r.code }));
+  const counts = {};
+  for (const p of people) counts[p.code] = (counts[p.code] || 0) + 1;
+  return { date, types: ROSTER_LEAVE_TYPES, counts, people, total: people.length };
+});
+
 route('GET', '/roster', async ({ user }) => {
   need(user, 'viewer');
   return { sections: ROSTER_SECTIONS, can_edit: canEditRoster(user) };
