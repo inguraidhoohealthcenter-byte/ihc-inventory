@@ -908,7 +908,7 @@ route('POST', '/assets/:id/log', async ({ user, body, params }) => {
 });
 
 // ----- Duty rosters -----
-const ROSTER_SECTIONS = { hca: 'Health Care Attendants & Drivers', nurses: 'Nurses', doctors: 'Doctors' };
+const ROSTER_SECTIONS = { hca: 'Health Care Attendants & Drivers', nurses: 'Nurses', doctors: 'CSO' };
 const SIGS = (a, b, c) => [
   { label: 'Prepared By', name: a[0], title: a[1] },
   { label: 'Checked By', name: b[0], title: b[1] },
@@ -940,9 +940,9 @@ const ROSTER_DEFAULTS = {
     note: '',
   },
   doctors: {
-    title: 'DOCTORS DUTY ROSTER',
+    title: 'CSO DUTY ROSTER',
     extras: [{ key: 'xoc1', label: 'ONCALL', after: '' }],
-    legend: [DOCTOR_LEGEND],
+    legend: [{ ...DOCTOR_LEGEND, title: 'CSO Duty' }],
     signatures: SIGS(['', ''], ['', ''], ['Aminath Nasha', 'Principal Health Care Administration Officer']),
     note: '',
   },
