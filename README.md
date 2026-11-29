@@ -39,6 +39,18 @@ Runs entirely on **Netlify**: static web pages + one Netlify Function (`/api`) +
 
 Optional: under *Domain management* in Netlify, rename the site to something like `ihc-inventory.netlify.app`.
 
+## Using a Supabase database (optional, saves Netlify credits)
+
+By default the app uses Netlify Database. To keep the data in a free Supabase project instead:
+
+1. Create a project at supabase.com (sign in as the health center). Pick region **South Asia (Mumbai)** and save the database password somewhere safe.
+2. In Supabase: **SQL Editor → New query**, paste all of `supabase/schema.sql`, then **Run**.
+3. In Supabase: **Connect** → **Transaction pooler** → copy the connection string and put your database password in place of `[YOUR-PASSWORD]`.
+4. In Netlify: **Project configuration → Environment variables → Add a variable**. Key: `IHC_DB_URL`, Value: the connection string. Mark it as **secret**.
+5. In Netlify: **Deploys → Trigger deploy → Deploy project**. The app now uses Supabase.
+
+The schema switches off Supabase's public data API for these tables (row level security on, no policies). The app reaches the data only through its own server function. Free Supabase projects pause after a week with no activity; open the dashboard and click **Restore** if that happens.
+
 ## Day-to-day use
 
 1. **Add items** (*Stock items → Add item*). Enter any stock already on the shelf as *Opening stock*.
