@@ -981,7 +981,9 @@ async function checkRowKey(section, key) {
 const cellValue = (v) => (v == null ? '' : String(v).replace(/\s+/g, ' ').trim().slice(0, 40));
 
 // Who is on leave or off (OFF, OFF*, OFF©, OFF®) on one day, from all duty rosters (for the dashboard)
-const ROSTER_LEAVE_TYPES = { AL: 'Annual Leave', SL: 'Sick Leave', ML: 'Maternity Leave', PL: 'Paternity Leave', FRL: 'Family Responsibility Leave', SPL: 'Special Leave', OFF: 'Day off' };
+const ROSTER_LEAVE_TYPES = { AL: 'Annual Leave', SL: 'Sick Leave (with MC)', 'SL*': 'Sick Leave (without MC)', ML: 'Maternity Leave', PL: 'Paternity Leave', FRL: 'Family Responsibility Leave', SPL: 'Special Leave', OFF: 'Day off' };
+// The code a roster box stands for: letters only (OFF© -> OFF), except SL* which is sick leave without an MC.
+const leaveCode = (v) => { const t = String(v || '').toUpperCase().replace(/\s+/g, ''); return /^SL\*/.test(t) ? 'SL*' : t.replace(/[^A-Z]/g, ''); };
 route('GET', '/roster-leave', async ({ user, url }) => {
   need(user, 'viewer');
   const date = dateOrNull(url.searchParams.get('date')) || todayMV();
@@ -989,7 +991,7 @@ route('GET', '/roster-leave', async ({ user, url }) => {
     `select s.section, s.name, s.designation, e.value
        from roster_entries e join roster_staff s on e.row_key = 's' || s.id and s.section = e.section
       where e.duty_date = $1 and s.active order by s.section, s.sort_order, s.name`, [date]);
-  const people = rows.map((r) => ({ ...r, code: String(r.value || '').toUpperCase().replace(/[^A-Z]/g, '') }))
+  const people = rows.map((r) => ({ ...r, code: leaveCode(r.value) }))
     .filter((r) => ROSTER_LEAVE_TYPES[r.code])
     .map((r) => ({ roster: ROSTER_SECTIONS[r.section] || r.section, section: r.section, name: r.name, designation: r.designation, code: r.code }));
   const counts = {};
@@ -998,7 +1000,7 @@ route('GET', '/roster-leave', async ({ user, url }) => {
   const staffTotal = (await q1(`select count(*)::int as n from roster_staff where active`)).n;
   const duty = {};
   for (const r of rows) {
-    const code = String(r.value || '').toUpperCase().replace(/[^A-Z]/g, '');
+    const code = leaveCode(r.value);
     if (!code || ROSTER_LEAVE_TYPES[code] || code === 'ONCALL') continue;
     duty[code] = (duty[code] || 0) + 1;
   }
@@ -1153,6 +1155,91 @@ route('PUT', '/roster/:section/config', async ({ user, params, body }) => {
   const config = { title: s(body.title, 120) || ROSTER_DEFAULTS[section].title, extras, legend, signatures: sigs, note: s(body.note, 500), ...(countRows ? { count_rows: countRows } : {}) };
   await q(`insert into roster_sections(section, config, updated_at) values ($1, $2, now())
            on conflict (section) do update set config = excluded.config, updated_at = now()`, [section, JSON.stringify(config)]);
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------------------
+// Leave balance. Every year a person gets the entitlement below, counted from
+// their joining anniversary. Leave is taken from the duty rosters (AL, SL, SL*, FRL):
+// each day entered there is deducted. Days beyond the entitlement are no pay.
+// ---------------------------------------------------------------------------
+const LEAVE_BALANCE_DEFAULTS = [
+  { code: 'AL', name: 'Annual Leave', days: 30 },
+  { code: 'SL', name: 'Sick Leave with MC', days: 15 },
+  { code: 'SL*', name: 'Sick Leave without MC', days: 15 },
+  { code: 'FRL', name: 'Family Responsibility Leave', days: 10 },
+];
+async function leaveEntitlements() {
+  const r = await q1(`select value from settings where key = 'leave_entitlements'`);
+  let saved = {};
+  try { saved = r ? JSON.parse(r.value) : {}; } catch { saved = {}; }
+  return LEAVE_BALANCE_DEFAULTS.map((t) => ({ ...t, days: Number.isFinite(+saved[t.code]) ? +saved[t.code] : t.days }));
+}
+// The leave year that contains `date`, starting on the joining anniversary (29 Feb -> 28 Feb).
+function leaveYear(joined, date) {
+  const anniv = (y) => { const m = +joined.slice(5, 7), d = +joined.slice(8, 10); const last = new Date(Date.UTC(y, m, 0)).getUTCDate(); return `${y}-${String(m).padStart(2, '0')}-${String(Math.min(d, last)).padStart(2, '0')}`; };
+  if (!joined) { const y = date.slice(0, 4); return { start: `${y}-01-01`, end: `${y}-12-31`, calendar: true }; }
+  if (date < joined) return { start: joined, end: addDaysISO(anniv(+joined.slice(0, 4) + 1), -1), not_started: true };
+  let y = +date.slice(0, 4);
+  if (anniv(y) > date) y -= 1;
+  return { start: anniv(y), end: addDaysISO(anniv(y + 1), -1) };
+}
+// Leave-type boxes of the given people from one query: { staffId: [{ date, value }] } (dates in order)
+async function leaveRows(staffList, from, to) {
+  const rows = await q(`select e.row_key, e.duty_date::text as date, e.value from roster_entries e join roster_staff s on e.row_key = 's' || s.id and s.section = e.section
+                         where s.id = any($1) and e.duty_date between $2 and $3 and upper(e.value) ~ '^(AL|SL|FRL)' order by e.duty_date`, [staffList.map((x) => x.id), from, to]);
+  const by = {};
+  for (const r of rows) (by[r.row_key.slice(1)] ||= []).push(r);
+  return by;
+}
+function leaveFor(staff, date, types, entries) {
+  const yr = leaveYear(staff.joined_date, date);
+  const rows = (entries || []).filter((r) => r.date >= yr.start && r.date <= yr.end);
+  const used = {}, days = [];
+  for (const r of rows) {
+    const code = leaveCode(r.value);
+    const t = types.find((x) => x.code === code);
+    if (!t) continue;
+    used[code] = (used[code] || 0) + 1;
+    days.push({ date: r.date, code, value: r.value, count: used[code], no_pay: used[code] > t.days });
+  }
+  const balance = Object.fromEntries(types.map((t) => [t.code, { entitled: t.days, used: used[t.code] || 0, left: Math.max(0, t.days - (used[t.code] || 0)), no_pay: Math.max(0, (used[t.code] || 0) - t.days) }]));
+  return { year: yr, balance, days };
+}
+route('GET', '/leave-balance', async ({ user, url }) => {
+  need(user, 'viewer');
+  const date = dateOrNull(url.searchParams.get('date')) || todayMV();
+  const types = await leaveEntitlements();
+  const staff = await q(`select id, section, designation, name, joined_date::text as joined_date from roster_staff where active
+                         order by case section when 'hca' then 1 when 'nurses' then 2 else 3 end, sort_order, name`);
+  const entries = staff.length ? await leaveRows(staff, addDaysISO(date, -367), addDaysISO(date, 367)) : {};
+  const out = staff.map((s) => { const r = leaveFor(s, date, types, entries[s.id]); return { ...s, roster: ROSTER_SECTIONS[s.section] || s.section, year: r.year, balance: r.balance }; });
+  return { date, types, staff: out, can_edit: canEditRoster(user) };
+});
+route('GET', '/leave-balance/:id', async ({ user, params, url }) => {
+  need(user, 'viewer');
+  const date = dateOrNull(url.searchParams.get('date')) || todayMV();
+  const s = await q1(`select id, section, designation, name, joined_date::text as joined_date from roster_staff where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Not found');
+  const types = await leaveEntitlements();
+  const entries = await leaveRows([s], addDaysISO(date, -367), addDaysISO(date, 367));
+  return { ...s, roster: ROSTER_SECTIONS[s.section] || s.section, types, ...leaveFor(s, date, types, entries[s.id]) };
+});
+route('PUT', '/roster-staff/:id/joined', async ({ user, params, body }) => {
+  needRosterEditor(user);
+  const joined = dateOrNull(body.joined_date, 'Joined date');
+  const r = await q1(`update roster_staff set joined_date = $2 where id = $1 returning id`, [intOrNull(params.id), joined]);
+  if (!r) fail(404, 'Not found');
+  return { ok: true };
+});
+route('PUT', '/leave-entitlements', async ({ user, body }) => {
+  needRosterEditor(user);
+  const out = {};
+  for (const t of LEAVE_BALANCE_DEFAULTS) {
+    const n = Number(body?.[t.code]);
+    if (!Number.isInteger(n) || n < 0 || n > 366) fail(400, `Enter a whole number of days for ${t.name}`);
+    out[t.code] = n;
+  }
+  await q(`insert into settings(key, value) values ('leave_entitlements', $1) on conflict (key) do update set value = excluded.value`, [JSON.stringify(out)]);
   return { ok: true };
 });
 
