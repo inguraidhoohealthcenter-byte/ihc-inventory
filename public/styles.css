@@ -311,6 +311,16 @@ table.roster td.r-bad { box-shadow: inset 0 0 0 2px #d0021b; background-image: l
   .dash-mods { grid-template-columns: repeat(3, 1fr); gap: 8px; }
   .dmod { padding: 12px 6px; } .dmod strong { font-size: .95rem; } .dmicon svg { width: 28px; height: 28px; }
 }
+
+/* Leave balance */
+.bal-legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 10px; color: var(--muted); }
+.bal-table td.bal-cell { min-width: 96px; }
+.bal-table td.bal-zero strong { color: #b9770e; }
+.bal-table td.bal-np { background: #fdecea; } .bal-table td.bal-np strong, .bal-table td.bal-np b { color: #c62828; }
+.bal-head { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: flex-end; }
+.bal-join { display: flex; gap: 6px; align-items: center; } .bal-join label { margin: 0; } .bal-join input { width: auto; }
+.leave-type.np { background: #fdecea; border-color: #f2b8b5; }
+tr.bal-nprow td { background: #fdf3f2; }
 @media print { table.roster td.r-bad { box-shadow: none; background-image: none; } }
 .shift-picker .sp-head { padding: 5px 10px; font-size: .75rem; color: var(--muted); text-align: center; border-bottom: 1px solid rgba(0,0,0,.15); }
 .roster-legend { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; margin: 16px 0 6px; }

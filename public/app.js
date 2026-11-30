@@ -336,6 +336,7 @@ const NAV = [
     ['roster/hca', '◷', 'Health Care Attendants & Drivers', 'viewer'],
     ['roster/nurses', '◷', 'Nurses', 'viewer'],
     ['roster/doctors', '◷', 'CSO', 'viewer'],
+    ['leave', '✈', 'Leave balance', 'viewer'],
   ] },
   { group: 'Reports', items: [['reports', '▤', 'Reports', 'viewer']] },
   { group: 'Manage', items: [
@@ -1287,7 +1288,7 @@ function userForm(u) {
 // ---------------------------------------------------------------------------
 const ROSTERS = { hca: 'Health Care Attendants & Drivers', nurses: 'Nurses', doctors: 'CSO' };
 const ROSTER_CODES = ['M', 'E', 'N', 'F', 'OFF', 'AL', 'SL', 'ONCALL', 'M*', 'E*', 'N*', 'OFF*', 'OFF©', 'OFF®', 'PH'];
-const LEAVE_NAMES = { AL: 'ANNUAL LEAVE', SL: 'SICK LEAVE', ML: 'MATERNITY LEAVE', PL: 'PATERNITY LEAVE', FRL: 'FAMILY RESPONSIBILITY LEAVE', SPL: 'SPECIAL LEAVE' };
+const LEAVE_NAMES = { AL: 'ANNUAL LEAVE', SL: 'SICK LEAVE', 'SL*': 'SICK LEAVE (NO MC)', ML: 'MATERNITY LEAVE', PL: 'PATERNITY LEAVE', FRL: 'FAMILY RESPONSIBILITY LEAVE', SPL: 'SPECIAL LEAVE' };
 const DOW = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const ordinal = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
@@ -1710,6 +1711,7 @@ PAGES.roster = async (view, { id, query }) => {
       if (el.tagName === 'BUTTON') { el.textContent = r.value || '\u00a0'; el.setAttribute('aria-label', `${day}: ${r.value || 'empty'}`); } else el.value = r.value;
       td.className = tdClass(r.value, day);
       refreshRules();
+      if (k.startsWith('s')) leaveToast(k.slice(1), day, r.value);
     } catch (e) {
       if (el.tagName === 'BUTTON') el.textContent = before || '\u00a0'; else el.value = before;
       td.className = tdClass(before, day) + ' r-err';
@@ -1795,13 +1797,13 @@ PAGES.roster = async (view, { id, query }) => {
 };
 
 // Shift codes offered in the pick-list, per roster. Colours are only for the list.
-const SHIFT_COLORS = { M: '#a9d18e', E: '#9dc3e6', N: '#b4a7d6', F: '#f4b6c2', OFF: '#f4a582', AL: '#ffe699', SL: '#d5a6bd', ML: '#d5a6bd', ONCALL: '#f8cbad', PH: '#c9c9c9' };
+const SHIFT_COLORS = { M: '#a9d18e', E: '#9dc3e6', N: '#b4a7d6', F: '#f4b6c2', OFF: '#f4a582', AL: '#ffe699', SL: '#d5a6bd', ML: '#d5a6bd', FRL: '#ffd966', ONCALL: '#f8cbad', PH: '#c9c9c9' };
 // Every roster uses the Nurses list. Drivers also get ONCALL, and CSO keeps F (Friday 14:00 - 22:00).
-const NURSES_LIST = ['M', 'E', 'N', 'M*', 'E*', 'N*', 'OFF', 'OFF©', 'OFF®', 'AL', 'SL'];
+const NURSES_LIST = ['M', 'E', 'N', 'M*', 'E*', 'N*', 'OFF', 'OFF©', 'OFF®', 'AL', 'SL', 'SL*', 'FRL'];
 const SHIFT_LISTS = {
   hca: [...NURSES_LIST, 'ONCALL'],
   nurses: NURSES_LIST,
-  doctors: ['M', 'E', 'F', 'N', 'M*', 'E*', 'N*', 'OFF', 'OFF©', 'OFF®', 'AL', 'SL'],
+  doctors: ['M', 'E', 'F', 'N', 'M*', 'E*', 'N*', 'OFF', 'OFF©', 'OFF®', 'AL', 'SL', 'SL*', 'FRL'],
 };
 const shiftColor = (code) => SHIFT_COLORS[String(code).toUpperCase().replace(/[^A-Z]/g, '')] || '#e7e6e6';
 let closePicker = null;
@@ -1866,6 +1868,88 @@ function openShiftPicker(anchor, section, onPick, typed = '', names = null, then
   });
   const first = typed ? opts.find((o) => (o.dataset.v || '').startsWith(typed.toUpperCase())) : null;
   (first || opts.find((o) => o.classList.contains('sp-cur')) || opts[1]).focus();
+}
+
+// ---------------------------------------------------------------------------
+// Leave balance (from the duty rosters: AL, SL = sick with MC, SL* = sick without MC, FRL)
+// ---------------------------------------------------------------------------
+const BAL_CODES = ['AL', 'SL', 'SL*', 'FRL'];
+const balCode = (v) => { const t = String(v || '').toUpperCase().replace(/\s+/g, ''); return /^SL\*/.test(t) ? 'SL*' : t.replace(/[^A-Z]/g, ''); };
+// After a leave code is typed into a roster: say how many days are left, or that this day is no pay.
+async function leaveToast(staffId, day, value) {
+  const code = balCode(value);
+  if (!BAL_CODES.includes(code)) return;
+  try {
+    const r = await GET(`/leave-balance/${staffId}?date=${day}`);
+    const b = r.balance[code];
+    const t = r.types.find((x) => x.code === code);
+    if (!b) return;
+    if (b.no_pay) toast(`${r.name}: ${t.name} used up (${b.entitled} days). ${b.no_pay} day${b.no_pay === 1 ? '' : 's'} no pay this leave year.`, 'error');
+    else toast(`${r.name}: ${t.name} — ${b.left} of ${b.entitled} days left`, 'ok');
+  } catch { /* the roster is saved; the balance message is only extra */ }
+}
+const balYear = (y) => `${fmtDate(y.start)} – ${fmtDate(y.end)}`;
+PAGES.leave = async (view, { query }) => {
+  const date = query.get('date') || today();
+  const section = query.get('roster') || '';
+  const d = await GET(`/leave-balance?date=${date}`);
+  const list = d.staff.filter((s) => !section || s.section === section);
+  const missing = d.staff.filter((s) => !s.joined_date).length;
+  const cell = (b) => html`<td class="num bal-cell ${b.no_pay ? 'bal-np' : b.left === 0 ? 'bal-zero' : ''}"><strong>${b.left}</strong><span class="muted small"> / ${b.entitled}</span>
+    <div class="small ${b.no_pay ? '' : 'muted'}">${b.used} used${b.no_pay ? html` · <b>${b.no_pay} no pay</b>` : ''}</div></td>`;
+  view.innerHTML = html`
+    <div class="page-head"><div><h1>Leave balance</h1><div class="muted small">Leave entered in the duty rosters is deducted automatically. Each leave year starts on the staff member's joining date.</div></div>
+      <div class="spacer"></div>
+      <div class="btn-row">${d.can_edit ? html`<button class="btn" id="ent">Leave days per year</button>` : ''}<button class="btn" id="xls">Export Excel</button><button class="btn" data-print>Print</button></div></div>
+    ${missing ? html`<div class="rule-warn no-print" style="margin-bottom:14px">${missing} staff ${missing === 1 ? 'has' : 'have'} no joining date yet, so their leave is counted for the calendar year (January – December). ${d.can_edit ? 'Click a name to add the joining date.' : ''}</div>` : ''}
+    <div class="panel"><div class="panel-body no-print"><form class="filters" id="f">
+      <div><label>Balance on</label><input type="date" name="date" value="${date}"></div>
+      <div><label>Roster</label><select name="roster"><option value="">All rosters</option>${Object.entries(ROSTERS).map(([k, l]) => html`<option value="${k}" ${k === section ? raw('selected') : ''}>${l}</option>`)}</select></div>
+      <div><button class="btn primary">Show</button></div></form>
+      <div class="bal-legend small">${d.types.map((t) => html`<span><b>${t.code}</b> ${t.name}: ${t.days} days a year</span>`)}</div></div>
+    <div class="table-wrap"><table class="bal-table"><thead><tr><th>Name</th><th>Joined</th><th>Leave year</th>${d.types.map((t) => html`<th class="num">${t.code}<div class="small muted" style="text-transform:none;letter-spacing:0">${t.name}</div></th>`)}</tr></thead>
+      <tbody>${list.length ? list.map((s) => html`<tr class="clickable" data-id="${s.id}"><td><strong>${s.name}</strong><div class="small muted">${s.designation}</div></td>
+        <td class="nowrap">${s.joined_date ? fmtDate(s.joined_date) : html`<span class="badge warn">Not set</span>`}</td>
+        <td class="small nowrap">${balYear(s.year)}${s.year.calendar ? html`<div class="muted">calendar year</div>` : s.year.not_started ? html`<div class="muted">starts later</div>` : ''}</td>
+        ${d.types.map((t) => cell(s.balance[t.code]))}</tr>`) : html`<tr><td colspan="${3 + d.types.length}" class="empty">No staff on the rosters.</td></tr>`}</tbody></table></div></div>`.s;
+  const f = $('#f', view);
+  f.onsubmit = (e) => { e.preventDefault(); location.hash = `#/leave?${new URLSearchParams([...new FormData(f)].filter(([, v]) => v))}`; };
+  f.elements.roster.onchange = () => f.requestSubmit();
+  $$('tr[data-id]', view).forEach((tr) => tr.onclick = () => leaveDetail(+tr.dataset.id, date, d.can_edit));
+  $('#xls', view).onclick = () => downloadExcel(`ihc-leave-balance-${date}.xlsx`,
+    ['Name', 'Designation', 'Roster', 'Joined', 'Leave year from', 'Leave year to', ...d.types.flatMap((t) => [`${t.code} entitled`, `${t.code} used`, `${t.code} left`, `${t.code} no pay`])],
+    list.map((s) => [s.name, s.designation, s.roster, s.joined_date ? fmtDate(s.joined_date) : 'Not set', fmtDate(s.year.start), fmtDate(s.year.end),
+      ...d.types.flatMap((t) => { const b = s.balance[t.code]; return [b.entitled, b.used, b.left, b.no_pay]; })]),
+    { title: 'Leave balance', period: `Balance on ${fmtDate(date)}` });
+  if ($('#ent', view)) $('#ent', view).onclick = () => {
+    const m = modal('Leave days per year', html`<p class="small muted">Days each staff member gets in every leave year. Changing these updates all balances.</p>
+      <form class="form-grid">${d.types.map((t) => html`<div><label>${t.code} — ${t.name}</label><input type="number" min="0" max="366" step="1" name="${t.code}" value="${t.days}" required></div>`)}</form>`,
+      { foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
+    $('[data-a=c]', m.el).onclick = m.close;
+    $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
+      const form = $('form', m.el);
+      if (!form.reportValidity()) return;
+      await PUT('/leave-entitlements', Object.fromEntries(d.types.map((t) => [t.code, +form.elements[t.code].value])));
+      m.close(); toast('Saved', 'ok'); route();
+    });
+  };
+};
+async function leaveDetail(id, date, canEdit) {
+  const r = await GET(`/leave-balance/${id}?date=${date}`);
+  const m = modal(`${r.name} — leave`, html`
+    <div class="bal-head"><div><div class="small muted">${r.designation} · ${r.roster}</div>
+      <div>Leave year: <strong>${balYear(r.year)}</strong>${r.year.calendar ? html` <span class="badge warn">calendar year — joining date not set</span>` : ''}</div></div>
+      ${canEdit ? html`<form class="bal-join" id="jf"><label>Joined on</label><input type="date" name="joined_date" value="${r.joined_date || ''}"><button class="btn small primary">Save</button></form>` : html`<div>Joined: ${r.joined_date ? fmtDate(r.joined_date) : '—'}</div>`}</div>
+    <div class="leave-types" style="margin:12px 0">${r.types.map((t) => { const b = r.balance[t.code]; return html`<div class="leave-type has ${b.no_pay ? 'np' : ''}"><div class="lt-code">${t.code}</div><div class="lt-name">${t.name}</div>
+      <div class="lt-n">${b.left} <span class="small muted">of ${b.entitled} left</span></div><div class="small">${b.used} used${b.no_pay ? html` · <b>${b.no_pay} no pay</b>` : ''}</div></div>`; })}</div>
+    ${r.days.length ? html`<div class="table-wrap"><table><thead><tr><th>Date</th><th>Leave</th><th class="num">Day no.</th><th></th></tr></thead><tbody>
+      ${r.days.map((x) => html`<tr class="${x.no_pay ? 'bal-nprow' : ''}"><td>${fmtDate(x.date)} <span class="muted small">${new Date(x.date + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' })}</span></td>
+        <td><strong>${x.code}</strong> <span class="muted small">${r.types.find((t) => t.code === x.code).name}</span></td><td class="num">${x.count}</td><td>${x.no_pay ? html`<span class="badge bad">No pay</span>` : ''}</td></tr>`)}
+      </tbody></table></div>` : html`<div class="empty">No leave taken in this leave year.</div>`}`, { wide: true });
+  if ($('#jf', m.el)) $('#jf', m.el).onsubmit = (e) => { e.preventDefault(); busy(e.target.querySelector('button'), async () => {
+    await PUT(`/roster-staff/${id}/joined`, { joined_date: e.target.joined_date.value });
+    toast('Joining date saved', 'ok'); m.close(); route();
+  }); };
 }
 
 function rosterStaffModal(section, d) {
