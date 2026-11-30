@@ -1244,8 +1244,13 @@ PAGES.settings = async (view) => {
       <div class="full"><label>Name *</label><input name="name" required value="${rec?.name || ''}"></div>
       ${isDept ? (rec ? html`<div class="full"><label class="check"><input type="checkbox" name="active" ${rec.active ? raw('checked') : ''}> Active</label></div>` : '')
         : html`<div class="full"><label>Type *</label><select name="kind">${Object.entries(KINDS).map(([k, l]) => html`<option value="${k}" ${rec?.kind === k ? raw('selected') : ''}>${l}</option>`)}</select></div>`}
-    </form>`, { foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
+    </form>`, { foot: html`${rec ? html`<button class="btn danger" data-a="del" style="margin-right:auto">Delete</button>` : ''}<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
     $('[data-a=c]', m.el).onclick = m.close;
+    if (rec) $('[data-a=del]', m.el).onclick = async () => {
+      if (!(await confirmBox(`Delete ${isDept ? 'unit' : 'category'}`, `Delete “${rec.name}”? This cannot be undone.`, 'Delete'))) return;
+      try { await api('DELETE', `/${kind}/${rec.id}`); await loadMeta(true); m.close(); toast(`${rec.name} deleted`, 'ok'); route(); }
+      catch (e) { toast(e.message, 'error'); }
+    };
     $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
       const f = $('form', m.el);
       if (!f.reportValidity()) return;
