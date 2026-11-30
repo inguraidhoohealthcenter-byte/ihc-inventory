@@ -745,6 +745,25 @@ route('PUT', '/departments/:id', async ({ user, body, params }) => {
   await q(`update departments set name=$2, active=$3 where id=$1`, [intOrNull(params.id), reqStr(body.name, 'Name', 120), body.active === undefined ? true : bool(body.active)]);
   return { ok: true };
 });
+// Delete a unit only when nothing uses it, so stock history and equipment records stay correct.
+route('DELETE', '/departments/:id', async ({ user, params }) => {
+  need(user, 'admin');
+  const id = intOrNull(params.id);
+  const u = await q1(`select (select count(*)::int from movements where department_id = $1) as tx, (select count(*)::int from assets where department_id = $1) as eq`, [id]);
+  if (u.tx || u.eq) fail(409, `This unit is used in ${[u.tx && `${u.tx} transaction${u.tx === 1 ? '' : 's'}`, u.eq && `${u.eq} equipment record${u.eq === 1 ? '' : 's'}`].filter(Boolean).join(' and ')}, so it can't be deleted. Untick "Active" to hide it instead.`);
+  const r = await q1(`delete from departments where id = $1 returning id`, [id]);
+  if (!r) fail(404, 'Not found');
+  return { ok: true };
+});
+route('DELETE', '/categories/:id', async ({ user, params }) => {
+  need(user, 'admin');
+  const id = intOrNull(params.id);
+  const u = await q1(`select (select count(*)::int from items where category_id = $1) as items, (select count(*)::int from assets where category_id = $1) as eq`, [id]);
+  if (u.items || u.eq) fail(409, `This category has ${[u.items && `${u.items} stock item${u.items === 1 ? '' : 's'}`, u.eq && `${u.eq} equipment record${u.eq === 1 ? '' : 's'}`].filter(Boolean).join(' and ')}. Move them to another category first, then delete it.`);
+  const r = await q1(`delete from categories where id = $1 returning id`, [id]);
+  if (!r) fail(404, 'Not found');
+  return { ok: true };
+});
 route('POST', '/categories', async ({ user, body }) => {
   need(user, 'admin');
   if (!KIND_PREFIX[body.kind]) fail(400, 'Choose a valid type');
