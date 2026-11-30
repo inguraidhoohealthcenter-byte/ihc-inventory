@@ -1056,7 +1056,7 @@ async function checkRowKey(section, key) {
 const cellValue = (v) => (v == null ? '' : String(v).replace(/\s+/g, ' ').trim().slice(0, 40));
 
 // Who is on leave or off (OFF, OFF*, OFF©, OFF®) on one day, from all duty rosters (for the dashboard)
-const ROSTER_LEAVE_TYPES = { AL: 'Annual Leave', SL: 'Sick Leave (with MC)', 'SL*': 'Sick Leave (without MC)', ML: 'Maternity Leave', PL: 'Paternity Leave', FRL: 'Family Responsibility Leave', SPL: 'Special Leave', OFF: 'Day off' };
+const ROSTER_LEAVE_TYPES = { AL: 'Annual Leave', SL: 'Sick Leave (with MC)', 'SL*': 'Sick Leave (without MC)', ML: 'Maternity Leave', PL: 'Paternity Leave', FRL: 'Family Responsibility Leave', SPL: 'Special Leave', NPL: 'No Pay Leave', OFF: 'Day off' };
 // The code a roster box stands for: letters only (OFF© -> OFF), except SL* which is sick leave without an MC.
 const leaveCode = (v) => { const t = String(v || '').toUpperCase().replace(/\s+/g, ''); return /^SL\*/.test(t) ? 'SL*' : t.replace(/[^A-Z]/g, ''); };
 route('GET', '/roster-leave', async ({ user, url }) => {
@@ -1187,9 +1187,9 @@ route('POST', '/roster/:section/clear', async ({ user, params, body }) => {
   needRosterEditor(user, params.section);
   const section = rosterSection(params.section);
   const start = weekStart(body.week);
-  // keep_leave: remove shifts, OFF and the extra rows, but keep leave (AL, SL, SL*, FRL, ML, PL, SPL)
+  // keep_leave: remove shifts, OFF and the extra rows, but keep leave (AL, SL, SL*, FRL, ML, PL, SPL, NPL)
   const r = await q(`delete from roster_entries where section=$1 and duty_date between $2 and $3
-                     and not ($4 and upper(value) ~ '^(AL|SL|FRL|ML|PL|SPL)') returning 1`, [section, start, addDaysISO(start, 6), bool(body.keep_leave)]);
+                     and not ($4 and upper(value) ~ '^(AL|SL|FRL|ML|PL|SPL|NPL)') returning 1`, [section, start, addDaysISO(start, 6), bool(body.keep_leave)]);
   return { ok: true, removed: r.length };
 });
 function rosterStaffFields(body) {
@@ -1249,12 +1249,14 @@ const LEAVE_BALANCE_DEFAULTS = [
   { code: 'SL', name: 'Sick Leave with MC', days: 15 },
   { code: 'SL*', name: 'Sick Leave without MC', days: 15 },
   { code: 'FRL', name: 'Family Responsibility Leave', days: 10 },
+  // No pay leave: no yearly allowance, every day is counted as no pay
+  { code: 'NPL', name: 'No Pay Leave', days: 0, unpaid: true },
 ];
 async function leaveEntitlements() {
   const r = await q1(`select value from settings where key = 'leave_entitlements'`);
   let saved = {};
   try { saved = r ? JSON.parse(r.value) : {}; } catch { saved = {}; }
-  return LEAVE_BALANCE_DEFAULTS.map((t) => ({ ...t, days: Number.isFinite(+saved[t.code]) ? +saved[t.code] : t.days }));
+  return LEAVE_BALANCE_DEFAULTS.map((t) => (t.unpaid ? { ...t } : { ...t, days: Number.isFinite(+saved[t.code]) ? +saved[t.code] : t.days }));
 }
 // The leave year that contains `date`, starting on the joining anniversary (29 Feb -> 28 Feb).
 function leaveYear(joined, date) {
@@ -1268,7 +1270,7 @@ function leaveYear(joined, date) {
 // Leave-type boxes of the given people from one query: { staffId: [{ date, value }] } (dates in order)
 async function leaveRows(staffList, from, to) {
   const rows = await q(`select e.row_key, e.duty_date::text as date, e.value from roster_entries e join roster_staff s on e.row_key = 's' || s.id and s.section = e.section
-                         where s.id = any($1) and e.duty_date between $2 and $3 and upper(e.value) ~ '^(AL|SL|FRL)' order by e.duty_date`, [staffList.map((x) => x.id), from, to]);
+                         where s.id = any($1) and e.duty_date between $2 and $3 and upper(e.value) ~ '^(AL|SL|FRL|NPL)' order by e.duty_date`, [staffList.map((x) => x.id), from, to]);
   const by = {};
   for (const r of rows) (by[r.row_key.slice(1)] ||= []).push(r);
   return by;
@@ -1330,7 +1332,7 @@ route('PUT', '/leave-balance/:id/adjust', async ({ user, params, body }) => {
   const types = await leaveEntitlements();
   const note = str(body.note, 300);
   await tx(async (t) => {
-    for (const ty of types) {
+    for (const ty of types.filter((x) => !x.unpaid)) {
       const raw = body.left?.[ty.code];
       if (raw === undefined) continue;
       if (raw === '' || raw === null) { await t.q(`delete from leave_adjustments where staff_id=$1 and code=$2 and year_start=$3`, [s.id, ty.code, yr.start]); continue; }
@@ -1392,13 +1394,13 @@ route('DELETE', '/leave-staff/:id/leave', async ({ user, params, url }) => {
   const s = await leaveStaff(params.id);
   const date = dateOrNull(url.searchParams.get('date'), 'Date') ?? fail(400, 'Choose a date');
   // only leave is removed here, never a shift
-  await q(`delete from roster_entries where section = $3 and row_key = $1 and duty_date = $2 and upper(value) ~ '^(AL|SL|FRL|ML|PL|SPL)'`, ['s' + s.id, date, s.section]);
+  await q(`delete from roster_entries where section = $3 and row_key = $1 and duty_date = $2 and upper(value) ~ '^(AL|SL|FRL|ML|PL|SPL|NPL)'`, ['s' + s.id, date, s.section]);
   return { ok: true };
 });
 route('PUT', '/leave-entitlements', async ({ user, body }) => {
   needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
   const out = {};
-  for (const t of LEAVE_BALANCE_DEFAULTS) {
+  for (const t of LEAVE_BALANCE_DEFAULTS.filter((x) => !x.unpaid)) {
     const n = Number(body?.[t.code]);
     if (!Number.isInteger(n) || n < 0 || n > 366) fail(400, `Enter a whole number of days for ${t.name}`);
     out[t.code] = n;
