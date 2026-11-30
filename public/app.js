@@ -231,14 +231,14 @@ async function renderAuth() {
   const root = $('#root');
   let setup = { needed: false };
   try { setup = await GET('/setup'); } catch (e) {
-    root.innerHTML = html`<div class="auth-wrap"><div class="auth-card"><div class="brand-mark">+</div>
+    root.innerHTML = html`<div class="auth-wrap"><div class="auth-card"><div class="brand-mark"><img src="/img/ihc-logo.png" alt="Inguraidhoo Health Center logo"></div>
       <h1>Cannot reach the server</h1><p class="muted">${e.message}</p><button class="btn primary" data-reload>Try again</button></div></div>`.s;
     return;
   }
   const center = setup.center || 'Inguraidhoo Health Center';
   if (setup.needed) {
     root.innerHTML = html`<div class="auth-wrap"><div class="auth-card">
-      <div class="brand-mark">+</div>
+      <div class="brand-mark"><img src="/img/ihc-logo.png" alt="Inguraidhoo Health Center logo"></div>
       <h1>Welcome — first-time setup</h1>
       <p class="muted">${center} inventory. Create the first administrator account. You can add other staff afterwards.</p>
       <form id="f">
@@ -264,7 +264,7 @@ async function renderAuth() {
     return;
   }
   root.innerHTML = html`<div class="auth-wrap"><div class="auth-card">
-    <div class="brand-mark">+</div>
+    <div class="brand-mark"><img src="/img/ihc-logo.png" alt="Inguraidhoo Health Center logo"></div>
     <h1>${center}</h1>
     <p class="muted">Inventory management · Sign in to continue</p>
     <form id="f">
@@ -288,7 +288,7 @@ async function renderAuth() {
 
 function renderForcePassword() {
   $('#root').innerHTML = html`<div class="auth-wrap"><div class="auth-card">
-    <div class="brand-mark">+</div>
+    <div class="brand-mark"><img src="/img/ihc-logo.png" alt="Inguraidhoo Health Center logo"></div>
     <h1>Set a new password</h1>
     <p class="muted">Hello ${S.user.full_name}. Your account uses a temporary password. Please choose your own.</p>
     <form id="f">
@@ -350,7 +350,7 @@ function renderShell() {
   const center = S.settings.center_name || 'Inguraidhoo Health Center';
   $('#root').innerHTML = html`<div class="app">
     <aside class="sidebar" id="sb">
-      <div class="brand"><div class="brand-mark">+</div><div><div class="brand-name">${center}</div><div class="brand-sub">Inventory &amp; duty roster</div></div></div>
+      <div class="brand"><div class="brand-mark"><img src="/img/ihc-logo.png" alt="Inguraidhoo Health Center logo"></div><div><div class="brand-name">${center}</div><div class="brand-sub">Inventory &amp; duty roster</div></div></div>
       <nav class="nav">${NAV.map((g) => html`${g.group ? html`<div class="nav-label">${g.group}</div>` : ''}${g.items.filter((n) => can(n[3])).map((n) =>
         html`<a href="#/${n[0]}" data-nav="${n[0]}"><span class="ico">${n[1]}</span>${n[2]}${n[0] === 'dashboard' ? raw('<span class="badge bad hidden" id="alertCount"></span>') : ''}</a>`)}`)}</nav>
       <div class="sidebar-foot"><div class="who">${S.user.full_name}</div><div class="small" style="opacity:.75">${ROLE_LABEL[S.user.role]}</div>
@@ -1427,7 +1427,7 @@ function rosterSheet(d, edit) {
     <div class="roster-top">
       <div class="roster-org">${(S.settings.center_name || '').toUpperCase()}<br>${(S.settings.center_address || '').toUpperCase()}</div>
       <div class="roster-title">${c.title}</div>
-      <div class="roster-logo">+</div>
+      <img class="roster-logo" src="/img/emblem.jpg" alt="Emblem of the Maldives">
     </div>
     <div class="roster-period">Period: ${longDate(d.days[0])} to ${longDate(d.days[6])}</div>
     <div class="table-wrap"><table class="roster ${edit ? 'editing' : ''}">

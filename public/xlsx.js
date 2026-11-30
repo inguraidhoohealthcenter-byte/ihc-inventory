@@ -29,7 +29,7 @@ export function zip(files) {
   let offset = 0;
   for (const f of files) {
     const name = enc.encode(f.name);
-    const data = enc.encode(f.data);
+    const data = f.data instanceof Uint8Array ? f.data : enc.encode(f.data);
     const crc = crc32(data);
     const local = new DataView(new ArrayBuffer(30));
     local.setUint32(0, 0x04034b50, true);
@@ -65,6 +65,51 @@ export function zip(files) {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
 }
+
+// ---------- Emblem (top-right corner of every export) ----------
+// Loaded once from /img/emblem.jpg; the exports wait for it (and work without it if it can't load).
+let LOGO = null;
+function jpegSize(b) {
+  let i = 2;
+  while (i + 9 < b.length) {
+    if (b[i] !== 0xff) { i++; continue; }
+    const m = b[i + 1], len = (b[i + 2] << 8) | b[i + 3];
+    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { h: (b[i + 5] << 8) | b[i + 6], w: (b[i + 7] << 8) | b[i + 8] };
+    i += 2 + len;
+  }
+  return null;
+}
+export const logoReady = typeof fetch === 'function' && typeof location !== 'undefined'
+  ? fetch('/img/emblem.jpg').then((r) => (r.ok ? r.arrayBuffer() : null)).then((buf) => {
+    if (!buf) return;
+    const bytes = new Uint8Array(buf); const size = jpegSize(bytes);
+    if (size) LOGO = { bytes, ...size };
+  }).catch(() => {})
+  : Promise.resolve();
+export const getLogo = () => LOGO;
+// Excel parts for the emblem: a picture anchored at a cell, `heightPx` tall, pushed right by `colOffPx`.
+const EMU = 9525;
+export function logoParts({ col, row = 0, colOffPx = 0, rowOffPx = 0, heightPx = 50 }) {
+  if (!LOGO) return null;
+  const h = heightPx, w = Math.round(heightPx * LOGO.w / LOGO.h);
+  const cx = w * EMU, cy = h * EMU;
+  return {
+    width: w,
+    contentTypes: '<Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>',
+    sheetTag: '<drawing r:id="rIdLogo"/>',
+    files: [
+      { name: 'xl/media/image1.jpeg', data: LOGO.bytes },
+      { name: 'xl/worksheets/_rels/sheet1.xml.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdLogo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>` },
+      { name: 'xl/drawings/_rels/drawing1.xml.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.jpeg"/></Relationships>` },
+      { name: 'xl/drawings/drawing1.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:oneCellAnchor><xdr:from><xdr:col>${col}</xdr:col><xdr:colOff>${Math.max(0, Math.round(colOffPx)) * EMU}</xdr:colOff><xdr:row>${row}</xdr:row><xdr:rowOff>${Math.round(rowOffPx) * EMU}</xdr:rowOff></xdr:from><xdr:ext cx="${cx}" cy="${cy}"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Emblem"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>` },
+    ],
+  };
+}
+// Column width in characters -> pixels (Calibri 11, as Excel does it)
+export const colPx = (chars) => Math.floor(chars * 7 + 5);
 
 // ---------- Styles ----------
 // Cell styles are generated as kind x tint.
@@ -145,7 +190,8 @@ function guessKind(header, values) {
  *   cellTint(row, colIndex) -> 'bad' | 'warn' | null   (single cell colour)
  *   totals: array of header names to sum in a bold totals row
  */
-export function downloadXLSX(filename, headers, rows, opts = {}) {
+export async function downloadXLSX(filename, headers, rows, opts = {}) {
+  await logoReady;
   const ncol = headers.length;
   const kinds = headers.map((h, i) => guessKind(h, rows.map((r) => r[i])));
   const lastCol = colName(ncol - 1);
@@ -194,6 +240,10 @@ export function downloadXLSX(filename, headers, rows, opts = {}) {
     return Math.min(Math.max(w, 8), kinds[ci] === 'text' ? 45 : 18);
   });
 
+  // Emblem in the top-right corner (rows 1–3), right-aligned in the last column
+  const logoH = 52;
+  let logo = getLogo() ? logoParts({ col: ncol - 1, heightPx: logoH }) : null;
+  if (logo) logo = logoParts({ col: ncol - 1, heightPx: logoH, colOffPx: colPx(widths[ncol - 1]) - logo.width - 4, rowOffPx: 2 });
   const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
 <sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
@@ -207,12 +257,13 @@ ${rows.length ? `<autoFilter ref="A${HEAD_ROW}:${lastCol}${last}"/>` : ''}
 <pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>
 <pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>
 <headerFooter><oddFooter>&amp;L${xmlEsc(opts.title || '')}&amp;RPage &amp;P of &amp;N</oddFooter></headerFooter>
+${logo ? logo.sheetTag : ''}
 </worksheet>`;
 
   const sheetName = xmlEsc((opts.sheet || 'Report').replace(/[\\/?*[\]:]/g, ' ').slice(0, 31));
   const files = [
     { name: '[Content_Types].xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>` },
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${logo ? logo.contentTypes : ''}</Types>` },
     { name: '_rels/.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
     { name: 'xl/workbook.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -221,6 +272,7 @@ ${rows.length ? `<autoFilter ref="A${HEAD_ROW}:${lastCol}${last}"/>` : ''}
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
     { name: 'xl/styles.xml', data: stylesXml() },
     { name: 'xl/worksheets/sheet1.xml', data: sheet },
+    ...(logo ? logo.files : []),
   ];
   const blob = zip(files);
   if (typeof document === 'undefined') return blob; // for tests

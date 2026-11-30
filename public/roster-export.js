@@ -10,7 +10,7 @@
 // oc on-call text, x extra-row cell, xoc extra on-call cell, xl extra-row label,
 // cl duty-count label, cc duty-count shift name, cn duty-count number, ct duty-count total.
 
-import { zip, xmlEsc, colName } from './xlsx.js';
+import { zip, xmlEsc, colName, logoReady, getLogo, logoParts, colPx } from './xlsx.js';
 
 const COLORS = {
   green: 'A9D18E', off: 'F8CBAD', leave: 'FFF2CC', extra: 'E7E6E6', fri: 'F1F1F1',
@@ -64,7 +64,8 @@ function styleBook() {
   };
 }
 
-export function downloadRosterXlsx(model, filename, sheetName = 'Roster') {
+export async function downloadRosterXlsx(model, filename, sheetName = 'Roster') {
+  await logoReady;
   const st = styleBook();
   const rows = new Map(); // excel row -> Map(col -> xml)
   const heights = new Map();
@@ -87,7 +88,7 @@ export function downloadRosterXlsx(model, filename, sheetName = 'Roster') {
   put(2, 0, model.org[1], small);
   block(1, 2, 2, 7, model.title, st.get({ b: true, u: true, sz: model.title.length > 40 ? 13 : 14, font: 'Times New Roman' }));
   put(3, 0, model.period, st.get({ b: true, i: true, sz: 9, h: 'left' }));
-  heights.set(1, 18); heights.set(2, 18);
+  heights.set(1, 22); heights.set(2, 22);
 
   // Table
   const TOP = 5;
@@ -134,6 +135,10 @@ export function downloadRosterXlsx(model, filename, sheetName = 'Roster') {
   const lastRow = y + 3;
 
   const widths = [20, 28, 12.5, 12.5, 12.5, 12.5, 12.5, 12.5, 12.5];
+  // Emblem in the top-right corner, as on the roster in the app
+  const logoH = 54;
+  let logo = getLogo() ? logoParts({ col: 8, heightPx: logoH }) : null;
+  if (logo) logo = logoParts({ col: 8, heightPx: logoH, colOffPx: colPx(widths[8]) - logo.width - 4, rowOffPx: 1 });
   const sheetData = [...rows.keys()].sort((a, b) => a - b).map((r) => {
     const cells = [...rows.get(r).entries()].sort((a, b) => a[0] - b[0]).map(([, x]) => x).join('');
     return `<row r="${r}"${heights.has(r) ? ` ht="${heights.get(r)}" customHeight="1"` : ''}>${cells}</row>`;
@@ -150,11 +155,12 @@ export function downloadRosterXlsx(model, filename, sheetName = 'Roster') {
 <printOptions horizontalCentered="1"/>
 <pageMargins left="0.4" right="0.4" top="0.4" bottom="0.4" header="0.2" footer="0.2"/>
 <pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="1"/>
+${logo ? logo.sheetTag : ''}
 </worksheet>`;
   const name = xmlEsc(sheetName.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31));
   const files = [
     { name: '[Content_Types].xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>` },
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${logo ? logo.contentTypes : ''}</Types>` },
     { name: '_rels/.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
     { name: 'xl/workbook.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -163,6 +169,7 @@ export function downloadRosterXlsx(model, filename, sheetName = 'Roster') {
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
     { name: 'xl/styles.xml', data: st.xml() },
     { name: 'xl/worksheets/sheet1.xml', data: sheet },
+    ...(logo ? logo.files : []),
   ];
   const blob = zip(files);
   if (typeof document !== 'undefined') download(blob, filename);
@@ -170,6 +177,8 @@ export function downloadRosterXlsx(model, filename, sheetName = 'Roster') {
 }
 
 // ===================================================================== PDF
+// bytes -> one character per byte (the PDF is assembled as a byte string)
+const bin = (u8) => { let t = ''; for (let i = 0; i < u8.length; i += 8192) t += String.fromCharCode.apply(null, u8.subarray(i, i + 8192)); return t; };
 // Standard PDF fonts (no embedding). Widths per 1000 units for characters 32–126, plus a few WinAnsi extras.
 const METRICS = {"H":{"a":[278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,556,556,333,500,278,556,500,722,500,500,500,334,260,334,584],"x":{"133":1000,"146":222,"149":350,"150":556,"151":1000,"169":737,"174":737,"183":278}},"HB":{"a":[278,333,474,556,556,889,722,238,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,333,333,584,584,584,611,975,722,722,722,722,667,611,778,722,278,556,722,611,833,722,778,667,778,722,667,611,722,667,944,667,667,611,333,278,333,584,556,333,556,611,556,611,556,333,611,611,278,278,556,278,889,611,611,611,611,389,556,333,611,556,778,556,556,500,389,280,389,584],"x":{"133":1000,"146":278,"149":350,"150":556,"151":1000,"169":737,"174":737,"183":278}},"TB":{"a":[250,333,555,500,500,1000,833,278,333,333,500,570,250,333,250,278,500,500,500,500,500,500,500,500,500,500,333,333,570,570,570,500,930,722,667,722,722,667,611,778,778,389,500,778,667,944,722,778,611,778,722,556,667,722,722,1000,722,722,667,333,278,333,581,500,333,500,556,444,556,444,333,500,556,278,333,556,278,833,556,500,556,556,444,389,333,556,500,722,500,500,444,394,220,394,520],"x":{"133":1000,"146":333,"149":350,"150":500,"151":1000,"169":747,"174":747,"183":250}}};
 METRICS.HBO = METRICS.HB;
@@ -193,7 +202,9 @@ function wrap(text, font, size, width) {
   return lines.length ? lines : [''];
 }
 
-export function downloadRosterPdf(model, filename) {
+export async function downloadRosterPdf(model, filename) {
+  await logoReady;
+  const logo = getLogo();
   const PW = 842, PH = 595, M = 28;
   const UW = PW - 2 * M;
   const ops = [];
@@ -218,11 +229,11 @@ export function downloadRosterPdf(model, filename) {
   const tw = textW(model.title, 'TB', tsize);
   center(model.title, PW / 2, y + 15, 'TB', tsize);
   stroke(COLORS.text); line(PW / 2 - tw / 2, y + 17, PW / 2 + tw / 2, y + 17, 0.8);
-  // logo: red circle with a green plus
-  const lx = PW - M - 12, ly = y + 11, r = 10, k = 0.5523 * r;
-  stroke(COLORS.red);
-  ops.push(`1.2 w ${lx + r} ${Y(ly)} m ${lx + r} ${Y(ly - k)} ${lx + k} ${Y(ly - r)} ${lx} ${Y(ly - r)} c ${lx - k} ${Y(ly - r)} ${lx - r} ${Y(ly - k)} ${lx - r} ${Y(ly)} c ${lx - r} ${Y(ly + k)} ${lx - k} ${Y(ly + r)} ${lx} ${Y(ly + r)} c ${lx + k} ${Y(ly + r)} ${lx + r} ${Y(ly + k)} ${lx + r} ${Y(ly)} c S`);
-  stroke('1E8449'); line(lx - 4, ly, lx + 4, ly, 1.6); line(lx, ly - 4, lx, ly + 4, 1.6);
+  // emblem in the top-right corner
+  if (logo) {
+    const ih = 34, iw = ih * logo.w / logo.h, ix = PW - M - iw, iy = y - 4;
+    ops.push(`q ${iw.toFixed(2)} 0 0 ${ih} ${ix.toFixed(2)} ${Y(iy + ih)} cm /Im1 Do Q`);
+  }
   text(model.period, M, y + 31, 'HBO', 7.5);
 
   // ----- table geometry
@@ -302,9 +313,10 @@ export function downloadRosterPdf(model, filename) {
   const objs = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 8 0 R >> >> /Contents 4 0 R >>`,
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 8 0 R >>${logo ? ' /XObject << /Im1 9 0 R >>' : ''} >> /Contents 4 0 R >>`,
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     ...['H', 'HB', 'TB', 'HBO'].map((f) => `<< /Type /Font /Subtype /Type1 /BaseFont /${FONT_NAME[f]} /Encoding /WinAnsiEncoding >>`),
+    ...(logo ? [`<< /Type /XObject /Subtype /Image /Width ${logo.w} /Height ${logo.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${logo.bytes.length} >>\nstream\n${bin(logo.bytes)}\nendstream`] : []),
     `<< /Title ${pdfStr(model.title)} /Producer (IHC Inventory) >>`,
   ];
   let out = '%PDF-1.4\n%\xe2\xe3\xcf\xd3\n';
