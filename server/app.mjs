@@ -1352,6 +1352,8 @@ route('PUT', '/roster-staff/:id/joined', async ({ user, params, body }) => {
 });
 // ----- Staff not on a duty roster: kept in the leave balance, leave recorded by dates -----
 const otherStaff = async (id) => (await q1(`select id, name from roster_staff where id = $1 and section = 'other'`, [intOrNull(id)])) ?? fail(404, 'Not found');
+// Anyone in the leave balance (on a roster or not). Leave for roster staff is written into their roster.
+const leaveStaff = async (id) => (await q1(`select id, name, section from roster_staff where id = $1`, [intOrNull(id)])) ?? fail(404, 'Not found');
 route('POST', '/leave-staff', async ({ user, body }) => {
   needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
   return q1(`insert into roster_staff(section, designation, name, sort_order, joined_date) values ('other', $1, $2, 0, $3) returning id`,
@@ -1364,10 +1366,11 @@ route('PUT', '/leave-staff/:id', async ({ user, params, body }) => {
     [s.id, reqStr(body.designation, 'Designation', 120), reqStr(body.name, 'Name', 120), body.active === undefined ? true : bool(body.active)]);
   return { ok: true };
 });
-// Record leave for every day from..to (body { code, from, to }); replaces whatever was recorded on those days
+// Record leave for every day from..to (body { code, from, to }); replaces whatever was on those days
+// (for roster staff: the boxes on their duty roster, across as many weeks as the leave covers)
 route('POST', '/leave-staff/:id/leave', async ({ user, params, body }) => {
   needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
-  const s = await otherStaff(params.id);
+  const s = await leaveStaff(params.id);
   const types = await leaveEntitlements();
   const code = String(body.code || '').toUpperCase();
   if (!types.some((t) => t.code === code)) fail(400, 'Choose the type of leave');
@@ -1378,17 +1381,18 @@ route('POST', '/leave-staff/:id/leave', async ({ user, params, body }) => {
   for (let d = from; d <= to; d = addDaysISO(d, 1)) { dates.push(d); if (dates.length > 366) fail(400, 'That is more than a year'); }
   await tx(async (t) => {
     for (const d of dates) {
-      await t.q(`insert into roster_entries(section, row_key, duty_date, value, updated_by) values ('other', $1, $2, $3, $4)
-                 on conflict (section, row_key, duty_date) do update set value = excluded.value, updated_by = excluded.updated_by, updated_at = now()`, ['s' + s.id, d, code, user.id]);
+      await t.q(`insert into roster_entries(section, row_key, duty_date, value, updated_by) values ($5, $1, $2, $3, $4)
+                 on conflict (section, row_key, duty_date) do update set value = excluded.value, updated_by = excluded.updated_by, updated_at = now()`, ['s' + s.id, d, code, user.id, s.section]);
     }
   });
   return { days: dates.length };
 });
 route('DELETE', '/leave-staff/:id/leave', async ({ user, params, url }) => {
   needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
-  const s = await otherStaff(params.id);
+  const s = await leaveStaff(params.id);
   const date = dateOrNull(url.searchParams.get('date'), 'Date') ?? fail(400, 'Choose a date');
-  await q(`delete from roster_entries where section = 'other' and row_key = $1 and duty_date = $2`, ['s' + s.id, date]);
+  // only leave is removed here, never a shift
+  await q(`delete from roster_entries where section = $3 and row_key = $1 and duty_date = $2 and upper(value) ~ '^(AL|SL|FRL|ML|PL|SPL)'`, ['s' + s.id, date, s.section]);
   return { ok: true };
 });
 route('PUT', '/leave-entitlements', async ({ user, body }) => {
