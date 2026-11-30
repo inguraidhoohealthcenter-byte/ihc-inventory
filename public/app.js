@@ -44,8 +44,6 @@ const addDays = (iso, n) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDa
 const firstOfMonth = () => today().slice(0, 8) + '01';
 
 const KINDS = { medicine: 'Medicines', consumable: 'Consumables', equipment: 'Equipment', lab: 'Lab supplies', office: 'Office & housekeeping' };
-const ROLE_LABEL = { admin: 'Administrator', storekeeper: 'Store keeper / Pharmacist', staff: 'Staff (nurse / doctor)', viewer: 'Viewer (read only)' };
-const ROLE_RANK = { viewer: 1, staff: 2, storekeeper: 3, admin: 4 };
 const TYPE_LABEL = { receive: 'Received', issue: 'Issued', adjust: 'Adjusted', dispose: 'Disposed', return: 'Returned' };
 const TYPE_BADGE = { receive: 'ok', issue: 'info', adjust: 'warn', dispose: 'bad', return: 'brand' };
 const ASSET_STATUS = { in_use: ['In use', 'ok'], in_store: ['In store', 'info'], under_repair: ['Under repair', 'warn'], out_of_order: ['Out of order', 'bad'], condemned: ['Condemned', ''] };
@@ -54,7 +52,21 @@ const FORMS = ['Tablet', 'Capsule', 'Syrup', 'Suspension', 'Injection', 'Infusio
 
 const S = { token: null, user: null, settings: {}, meta: null };
 try { S.token = localStorage.getItem('ihc_token'); } catch {}
-const can = (role) => S.user && ROLE_RANK[S.user.role] >= ROLE_RANK[role];
+// Access check: 'admin' = administrator only; otherwise one of the account's permissions (see PERM_GROUPS)
+const can = (p) => !!S.user && (S.user.is_admin || (p !== 'admin' && (!p || (S.user.perms || []).includes(p))));
+const canRoster = (sec) => can('roster_view_' + sec) || can('roster_edit_' + sec);
+const firstRoster = () => ['hca', 'nurses', 'doctors'].find(canRoster);
+const canAnyRoster = () => !!firstRoster();
+// The access choices on the staff account form
+const PERM_GROUPS = [
+  { name: 'Inventory', perms: [['stock_view', 'View stock, transactions & suppliers'], ['stock_issue', 'Issue & return stock'], ['stock_manage', 'Add & edit items, receive stock, stock counts, disposal, suppliers']] },
+  { name: 'Equipment', perms: [['equipment_view', 'View equipment register'], ['equipment_log', 'Log service / repair'], ['equipment_manage', 'Register & edit equipment']] },
+  { name: 'Duty roster', roster: true },
+  { name: 'Leave balance', perms: [['leave_view', 'View leave balances'], ['leave_edit', 'Adjust balances, joining dates & leave days per year']] },
+  { name: 'Reports & settings', perms: [['reports', 'Reports'], ['settings', 'Settings, departments / units & item categories']] },
+];
+const PERM_SHORT = { stock_view: 'Stock', stock_issue: 'Issue', stock_manage: 'Manage stock', equipment_view: 'Equipment', equipment_log: 'Log equipment', equipment_manage: 'Manage equipment',
+  leave_view: 'Leave', leave_edit: 'Edit leave', reports: 'Reports', settings: 'Settings' };
 
 async function api(method, path, body) {
   const res = await fetch('/api' + path, {
@@ -325,35 +337,36 @@ async function logout() {
 // ---------------------------------------------------------------------------
 const NAV = [
   { group: null, items: [
-    ['dashboard', '▦', 'Dashboard', 'viewer'],
-    ['items', '◫', 'Stock items', 'viewer'],
-    ['receive', '⤓', 'Receive stock', 'storekeeper'],
-    ['issue', '⤒', 'Issue stock', 'staff'],
-    ['movements', '≡', 'Transactions', 'viewer'],
+    ['dashboard', '▦', 'Dashboard', null],
+    ['items', '◫', 'Stock items', 'stock_view'],
+    ['receive', '⤓', 'Receive stock', 'stock_manage'],
+    ['issue', '⤒', 'Issue stock', 'stock_issue'],
+    ['movements', '≡', 'Transactions', 'stock_view'],
   ] },
-  { group: 'Equipment', items: [['assets', '⚙', 'Equipment register', 'viewer']] },
+  { group: 'Equipment', items: [['assets', '⚙', 'Equipment register', 'equipment_view']] },
   { group: 'Duty roster', items: [
-    ['roster/hca', '◷', 'Health Care Attendants & Drivers', 'viewer'],
-    ['roster/nurses', '◷', 'Nurses', 'viewer'],
-    ['roster/doctors', '◷', 'CSO', 'viewer'],
-    ['leave', '✈', 'Leave balance', 'viewer'],
+    ['roster/hca', '◷', 'Health Care Attendants & Drivers', 'roster:hca'],
+    ['roster/nurses', '◷', 'Nurses', 'roster:nurses'],
+    ['roster/doctors', '◷', 'CSO', 'roster:doctors'],
+    ['leave', '✈', 'Leave balance', 'leave_view'],
   ] },
-  { group: 'Reports', items: [['reports', '▤', 'Reports', 'viewer']] },
+  { group: 'Reports', items: [['reports', '▤', 'Reports', 'reports']] },
   { group: 'Manage', items: [
-    ['suppliers', '⌂', 'Suppliers', 'viewer'],
-    ['settings', '⚑', 'Settings & users', 'admin'],
-    ['account', '☺', 'My account', 'viewer'],
+    ['suppliers', '⌂', 'Suppliers', 'stock_view'],
+    ['settings', '⚑', 'Settings & users', 'settings'],
+    ['account', '☺', 'My account', null],
   ] },
 ];
 
+const navAllowed = (n) => (String(n[3]).startsWith('roster:') ? canRoster(n[3].slice(7)) : can(n[3]));
 function renderShell() {
   const center = S.settings.center_name || 'Inguraidhoo Health Center';
   $('#root').innerHTML = html`<div class="app">
     <aside class="sidebar" id="sb">
       <div class="brand"><div class="brand-mark"><img src="/img/ihc-logo.png" alt="Inguraidhoo Health Center logo"></div><div><div class="brand-name">${center}</div><div class="brand-sub">Inventory &amp; duty roster</div></div></div>
-      <nav class="nav">${NAV.map((g) => html`${g.group ? html`<div class="nav-label">${g.group}</div>` : ''}${g.items.filter((n) => can(n[3])).map((n) =>
+      <nav class="nav">${NAV.filter((g) => g.items.some(navAllowed)).map((g) => html`${g.group ? html`<div class="nav-label">${g.group}</div>` : ''}${g.items.filter(navAllowed).map((n) =>
         html`<a href="#/${n[0]}" data-nav="${n[0]}"><span class="ico">${n[1]}</span>${n[2]}${n[0] === 'dashboard' ? raw('<span class="badge bad hidden" id="alertCount"></span>') : ''}</a>`)}`)}</nav>
-      <div class="sidebar-foot"><div class="who">${S.user.full_name}</div><div class="small" style="opacity:.75">${ROLE_LABEL[S.user.role]}</div>
+      <div class="sidebar-foot"><div class="who">${S.user.full_name}</div><div class="small" style="opacity:.75">${S.user.is_admin ? 'Administrator' : (S.user.designation || 'Staff')}</div>
         <a href="#" id="logout" class="small">Sign out</a></div>
     </aside>
     <div class="main">
@@ -382,6 +395,11 @@ async function route() {
   if (!view) return;
   view.innerHTML = '<div class="muted">Loading…</div>';
   const fn = PAGES[page] || PAGES.dashboard;
+  const navItem = NAV.flatMap((g) => g.items).find((n) => n[0] === (page === 'roster' ? `roster/${id || 'hca'}` : page));
+  if (navItem && !navAllowed(navItem)) {
+    view.innerHTML = html`<div class="panel panel-body"><div class="err">You do not have access to this page. Ask an administrator if you need it.</div></div>`.s;
+    return;
+  }
   try {
     await fn(view, { id, query });
   } catch (e) {
@@ -466,7 +484,8 @@ const ICON = {
 const icon = (k) => raw(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg>`);
 
 PAGES.dashboard = async (view) => {
-  const [d, lv] = await Promise.all([GET('/dashboard'), GET('/roster-leave').catch(() => null)]);
+  const seeStock = can('stock_view'), seeEquip = can('equipment_view'), seeRoster = canAnyRoster(), rosterHref = `#/roster/${firstRoster() || 'hca'}`;
+  const [d, lv] = await Promise.all([GET('/dashboard'), seeRoster ? GET('/roster-leave').catch(() => null) : null]);
   const t = d.totals;
   const expired = d.expiring.filter((e) => e.days_left < 0);
   const soon = d.expiring.filter((e) => e.days_left >= 0);
@@ -476,34 +495,34 @@ PAGES.dashboard = async (view) => {
   // Important notifications, most urgent first
   const notes = [];
   const note = (level, ic, text, href, id) => notes.push({ level, ic, text, href, id });
-  if (t.out_of_stock) note('bad', 'box', `${t.out_of_stock} item${t.out_of_stock === 1 ? ' is' : 's are'} out of stock`, '#/items?status=out');
-  if (t.expired_batches) note('bad', 'alert', `${t.expired_batches} expired batch${t.expired_batches === 1 ? '' : 'es'} still in stock`, '#/reports?tab=expiry');
-  if (t.low_stock) note('warn', 'box', `${t.low_stock} item${t.low_stock === 1 ? ' is' : 's are'} at or below the reorder level`, '#/items?status=low');
-  if (t.expiring_batches) note('warn', 'alert', `${t.expiring_batches} batch${t.expiring_batches === 1 ? '' : 'es'} expiring in the next ${d.warn_days} days`, '#/reports?tab=expiry');
-  if (d.assets.needs_attention) note('warn', 'tool', `${d.assets.needs_attention} equipment under repair or out of order`, '#/assets?status=under_repair');
-  if (d.assets.service_due) note('warn', 'tool', `${d.assets.service_due} equipment due for service in 30 days`, '#/assets?service_due=1');
+  if (seeStock && t.out_of_stock) note('bad', 'box', `${t.out_of_stock} item${t.out_of_stock === 1 ? ' is' : 's are'} out of stock`, '#/items?status=out');
+  if (seeStock && t.expired_batches) note('bad', 'alert', `${t.expired_batches} expired batch${t.expired_batches === 1 ? '' : 'es'} still in stock`, '#/reports?tab=expiry');
+  if (seeStock && t.low_stock) note('warn', 'box', `${t.low_stock} item${t.low_stock === 1 ? ' is' : 's are'} at or below the reorder level`, '#/items?status=low');
+  if (seeStock && t.expiring_batches) note('warn', 'alert', `${t.expiring_batches} batch${t.expiring_batches === 1 ? '' : 'es'} expiring in the next ${d.warn_days} days`, '#/reports?tab=expiry');
+  if (seeEquip && d.assets.needs_attention) note('warn', 'tool', `${d.assets.needs_attention} equipment under repair or out of order`, '#/assets?status=under_repair');
+  if (seeEquip && d.assets.service_due) note('warn', 'tool', `${d.assets.service_due} equipment due for service in 30 days`, '#/assets?service_due=1');
   if (lv && lv.total) note('info', 'leave', `${lv.total} staff on leave or off today — ${Object.entries(lv.counts).map(([c, n]) => `${c} ${n}`).join(' · ')}`, null, 'leaveNote');
   view.innerHTML = html`
     <div class="page-head"><div><h1>Overview Dashboard</h1><div class="muted">${longDay} · ${S.settings.center_name}</div></div>
       <div class="spacer"></div>
-      <div class="btn-row">${can('storekeeper') ? html`<a class="btn" href="#/receive">⤓ Receive stock</a>` : ''}${can('staff') ? html`<a class="btn primary" href="#/issue">⤒ Issue stock</a>` : ''}</div></div>
+      <div class="btn-row">${can('stock_manage') ? html`<a class="btn" href="#/receive">⤓ Receive stock</a>` : ''}${can('stock_issue') ? html`<a class="btn primary" href="#/issue">⤒ Issue stock</a>` : ''}</div></div>
     <div class="dash-stats">
-      <a class="dstat teal" href="#/roster/hca"><span class="dicon">${icon('staff')}</span><div class="dnum">${lv ? lv.staff_total : '–'}</div><div class="dlabel">Total Staff</div><div class="dsub">On the duty rosters</div></a>
-      <a class="dstat blue" href="#/roster/hca"><span class="dicon">${icon('duty')}</span><div class="dnum">${lv ? lv.on_duty : '–'}</div><div class="dlabel">On Duty Today</div><div class="dsub">${dutySub || 'No shifts entered for today'}</div></a>
-      <a class="dstat amber" href="#/items?status=low"><span class="dicon">${icon('box')}</span><div class="dnum">${t.low_stock}</div><div class="dlabel">Low Stock Items</div><div class="dsub">${t.out_of_stock ? `${t.out_of_stock} out of stock` : `${fmtNum(t.items)} active item${t.items === 1 ? '' : 's'}`}</div></a>
-      <a class="dstat violet" href="#/assets"><span class="dicon">${icon('tool')}</span><div class="dnum">${d.assets.total}</div><div class="dlabel">Registered Equipment</div><div class="dsub">${d.assets.needs_attention ? `${d.assets.needs_attention} need attention` : 'All working'}</div></a>
+      ${seeRoster ? html`<a class="dstat teal" href="${rosterHref}"><span class="dicon">${icon('staff')}</span><div class="dnum">${lv ? lv.staff_total : '–'}</div><div class="dlabel">Total Staff</div><div class="dsub">On the duty rosters</div></a>
+      <a class="dstat blue" href="${rosterHref}"><span class="dicon">${icon('duty')}</span><div class="dnum">${lv ? lv.on_duty : '–'}</div><div class="dlabel">On Duty Today</div><div class="dsub">${dutySub || 'No shifts entered for today'}</div></a>` : ''}
+      ${seeStock ? html`<a class="dstat amber" href="#/items?status=low"><span class="dicon">${icon('box')}</span><div class="dnum">${t.low_stock}</div><div class="dlabel">Low Stock Items</div><div class="dsub">${t.out_of_stock ? `${t.out_of_stock} out of stock` : `${fmtNum(t.items)} active item${t.items === 1 ? '' : 's'}`}</div></a>` : ''}
+      ${seeEquip ? html`<a class="dstat violet" href="#/assets"><span class="dicon">${icon('tool')}</span><div class="dnum">${d.assets.total}</div><div class="dlabel">Registered Equipment</div><div class="dsub">${d.assets.needs_attention ? `${d.assets.needs_attention} need attention` : 'All working'}</div></a>` : ''}
       ${lv ? html`<button type="button" class="dstat rose" id="leaveKpi"><span class="dicon">${icon('leave')}</span><div class="dnum">${lv.total}</div><div class="dlabel">On Leave / Off Today</div><div class="dsub">${lv.total ? Object.entries(lv.counts).map(([c, n]) => `${c} ${n}`).join(' · ') : 'Nobody on leave or off'}</div></button>` : ''}
     </div>
     <h2 class="dash-h">Main Modules</h2>
     <div class="dash-mods">
-      <a class="dmod" href="#/roster/hca"><span class="dmicon teal">${icon('roster')}</span><strong>Roster</strong><span>Weekly duty</span></a>
-      <a class="dmod" href="#/items"><span class="dmicon amber">${icon('boxes')}</span><strong>Inventory</strong><span>Stock control</span></a>
-      <a class="dmod" href="#/assets"><span class="dmicon violet">${icon('monitor')}</span><strong>Equipment</strong><span>Asset register</span></a>
+      ${seeRoster ? html`<a class="dmod" href="${rosterHref}"><span class="dmicon teal">${icon('roster')}</span><strong>Roster</strong><span>Weekly duty</span></a>` : ''}
+      ${seeStock ? html`<a class="dmod" href="#/items"><span class="dmicon amber">${icon('boxes')}</span><strong>Inventory</strong><span>Stock control</span></a>` : ''}
+      ${seeEquip ? html`<a class="dmod" href="#/assets"><span class="dmicon violet">${icon('monitor')}</span><strong>Equipment</strong><span>Asset register</span></a>` : ''}
     </div>
     <h2 class="dash-h">Important Notifications</h2>
     <div class="panel dash-notes">${notes.length ? notes.map((n) => html`<${raw(n.href ? 'a' : 'button type="button"')} class="dnote ${n.level}" ${n.href ? raw(`href="${n.href}"`) : ''} ${n.id ? raw(`id="${n.id}"`) : ''}><span class="dnicon">${icon(n.ic)}</span><span>${n.text}</span><span class="dngo">›</span></${raw(n.href ? 'a' : 'button')}>`)
-      : html`<div class="dnote ok"><span class="dnicon">${icon('ok')}</span><span>All clear — no stock, expiry or equipment alerts.</span></div>`}</div>
-    <div class="grid grid-2" style="margin-top:18px">
+      : html`<div class="dnote ok"><span class="dnicon">${icon('ok')}</span><span>All clear — nothing needs attention.</span></div>`}</div>
+    ${seeStock ? html`<div class="grid grid-2" style="margin-top:18px">
       <div class="panel">
         <div class="panel-head"><h2>Reorder needed</h2><span class="spacer"></span><a href="#/reports?tab=reorder" class="small">Reorder list →</a></div>
         ${d.low_stock.length ? html`<div class="table-wrap"><table><thead><tr><th>Item</th><th class="num">In stock</th><th class="num">Reorder at</th><th></th></tr></thead><tbody>
@@ -536,7 +555,7 @@ PAGES.dashboard = async (view) => {
           <a href="#/items"><span>Active items</span><strong>${fmtNum(t.items)}</strong></a>
         </div>
       </div>
-    </div>`.s;
+    </div>` : ''}`.s;
   $$('[data-href]', view).forEach((tr) => tr.onclick = () => { location.hash = tr.dataset.href; });
   if ($('#leaveKpi', view)) $('#leaveKpi', view).onclick = () => leaveModal(today());
   if ($('#leaveNote', view)) $('#leaveNote', view).onclick = () => leaveModal(today());
@@ -551,7 +570,7 @@ PAGES.items = async (view, { id, query }) => {
   const meta = await loadMeta();
   view.innerHTML = html`
     <div class="page-head"><h1>Stock items</h1><div class="spacer"></div>
-      <div class="btn-row"><button class="btn" id="csv">Export Excel</button>${can('storekeeper') ? html`<button class="btn primary" id="add">+ Add item</button>` : ''}</div></div>
+      <div class="btn-row"><button class="btn" id="csv">Export Excel</button>${can('stock_manage') ? html`<button class="btn primary" id="add">+ Add item</button>` : ''}</div></div>
     <div class="panel">
       <div class="panel-head" style="display:block">
         <div class="tabs" id="kinds"><button data-k="">All</button>${Object.entries(KINDS).map(([k, l]) => html`<button data-k="${k}">${l}</button>`)}</div>
@@ -588,7 +607,7 @@ PAGES.items = async (view, { id, query }) => {
         <td class="num">${i.reorder_level ? fmtNum(i.reorder_level) : '—'}</td>
         <td class="nowrap">${i.next_expiry ? html`${fmtDate(i.next_expiry)}${daysUntil(i.next_expiry) <= Number(S.settings.expiry_warning_days || 90) ? html`<br>${expiryBadge(daysUntil(i.next_expiry))}` : ''}` : html`<span class="muted">—</span>`}</td>
         <td>${stockBadge(i)}</td></tr>`)}
-      </tbody></table>` : html`<div class="empty">No items found.${can('storekeeper') && !st.q && !st.status ? ' Click “Add item” to create your first stock item.' : ''}</div>`).s;
+      </tbody></table>` : html`<div class="empty">No items found.${can('stock_manage') && !st.q && !st.status ? ' Click “Add item” to create your first stock item.' : ''}</div>`).s;
     $$('[data-id]', view).forEach((tr) => tr.onclick = () => { location.hash = '#/items/' + tr.dataset.id; });
   };
   const setKind = (k) => { st.kind = k; st.category_id = ''; fillCats(); $$('#kinds button').forEach((b) => b.classList.toggle('active', b.dataset.k === k)); load(); };
@@ -666,9 +685,9 @@ async function itemDetail(view, id) {
       <div class="muted small">${i.code} · ${i.category} · ${KINDS[i.kind]} ${!i.active ? html`<span class="badge">Inactive</span>` : ''}</div></div>
       <div class="spacer"></div>
       <div class="btn-row">
-        ${can('storekeeper') ? html`<a class="btn" href="#/receive?item=${i.id}">⤓ Receive</a>` : ''}
-        ${can('staff') ? html`<a class="btn primary" href="#/issue?item=${i.id}">⤒ Issue</a>` : ''}
-        ${can('storekeeper') ? html`<button class="btn" id="edit">Edit</button>` : ''}
+        ${can('stock_manage') ? html`<a class="btn" href="#/receive?item=${i.id}">⤓ Receive</a>` : ''}
+        ${can('stock_issue') ? html`<a class="btn primary" href="#/issue?item=${i.id}">⤒ Issue</a>` : ''}
+        ${can('stock_manage') ? html`<button class="btn" id="edit">Edit</button>` : ''}
         ${can('admin') ? html`<button class="btn danger" id="del">Delete</button>` : ''}
       </div></div>
     <div class="kpis">
@@ -685,8 +704,8 @@ async function itemDetail(view, id) {
             <td class="nowrap">${b.expiry_date ? html`${fmtDate(b.expiry_date)} ${b.days_left <= Number(S.settings.expiry_warning_days || 90) ? expiryBadge(b.days_left) : ''}` : html`<span class="muted">No expiry</span>`}</td>
             <td class="num"><strong>${fmtNum(b.qty)}</strong></td><td class="num">${b.unit_cost != null ? fmtNum(b.unit_cost) : ''}</td>
             <td class="small">${b.supplier || ''}<div class="muted">${fmtDate(String(b.received_at).slice(0, 10))}</div></td>
-            <td class="nowrap">${can('storekeeper') ? html`<button class="btn small" data-adj="${b.id}">Count</button> <button class="btn small danger" data-disp="${b.id}">Dispose</button>` : ''}
-              ${can('staff') ? html` <button class="btn small" data-ret="${b.id}">Return</button>` : ''}</td></tr>`)}
+            <td class="nowrap">${can('stock_manage') ? html`<button class="btn small" data-adj="${b.id}">Count</button> <button class="btn small danger" data-disp="${b.id}">Dispose</button>` : ''}
+              ${can('stock_issue') ? html` <button class="btn small" data-ret="${b.id}">Return</button>` : ''}</td></tr>`)}
           </tbody></table></div>` : html`<div class="empty">No stock on hand.</div>`}
       </div>
       <div class="panel"><div class="panel-head"><h2>Details</h2></div><div class="panel-body">
@@ -757,7 +776,7 @@ function batchAction(kind, item, b) {
 // Receive & issue
 // ---------------------------------------------------------------------------
 PAGES.receive = async (view, { query }) => {
-  if (!can('storekeeper')) throw new Error('Only store keepers and admins can receive stock');
+  if (!can('stock_manage')) throw new Error('You do not have permission to receive stock');
   const meta = await loadMeta();
   await getItems(true);
   view.innerHTML = html`
@@ -843,7 +862,7 @@ PAGES.receive = async (view, { query }) => {
 };
 
 PAGES.issue = async (view, { query }) => {
-  if (!can('staff')) throw new Error('You do not have permission to issue stock');
+  if (!can('stock_issue')) throw new Error('You do not have permission to issue stock');
   const meta = await loadMeta();
   await getItems(true);
   view.innerHTML = html`
@@ -971,7 +990,7 @@ PAGES.assets = async (view, { id, query }) => {
   const meta = await loadMeta();
   view.innerHTML = html`
     <div class="page-head"><div><h1>Equipment register</h1><div class="muted small">Medical equipment, devices and furniture with asset tags, location, service and repair history</div></div><div class="spacer"></div>
-      <div class="btn-row"><button class="btn" id="csv">Export Excel</button><button class="btn" data-print>Print</button>${can('storekeeper') ? html`<button class="btn primary" id="add">+ Register equipment</button>` : ''}</div></div>
+      <div class="btn-row"><button class="btn" id="csv">Export Excel</button><button class="btn" data-print>Print</button>${can('equipment_manage') ? html`<button class="btn primary" id="add">+ Register equipment</button>` : ''}</div></div>
     <div class="panel"><div class="panel-head"><form class="filters" id="flt">
       <div class="grow"><label>Search</label><input name="q" placeholder="Name, tag, serial or model"></div>
       <div><label>Status</label><select name="status"><option value="">All</option>${Object.entries(ASSET_STATUS).map(([k, [l]]) => html`<option value="${k}" ${query.get('status') === k ? raw('selected') : ''}>${l}</option>`)}</select></div>
@@ -994,7 +1013,7 @@ PAGES.assets = async (view, { id, query }) => {
         <td>${assetBadge(a.status)}</td>
         <td class="nowrap small">${a.next_service_date ? html`${fmtDate(a.next_service_date)} ${a.service_days_left <= 30 && a.status !== 'condemned' ? html`<br><span class="badge ${a.service_days_left < 0 ? 'bad' : 'warn'}">${a.service_days_left < 0 ? 'Overdue' : 'Due soon'}</span>` : ''}` : '—'}</td>
         <td class="nowrap small">${a.warranty_until ? fmtDate(a.warranty_until) : '—'}</td></tr>`)}
-      </tbody></table></div>` : html`<div class="empty">No equipment found.${can('storekeeper') ? ' Click “Register equipment” to add BP machines, monitors, beds and other assets.' : ''}</div>`}`.s;
+      </tbody></table></div>` : html`<div class="empty">No equipment found.${can('equipment_manage') ? ' Click “Register equipment” to add BP machines, monitors, beds and other assets.' : ''}</div>`}`.s;
     $$('[data-id]', view).forEach((tr) => tr.onclick = () => { location.hash = '#/assets/' + tr.dataset.id; });
   };
   let tmr;
@@ -1048,7 +1067,7 @@ async function assetDetail(view, id) {
   view.innerHTML = html`
     <div class="page-head"><div><div class="small"><a href="#/assets">← Equipment register</a></div><h1>${a.name}</h1>
       <div class="muted small">${a.asset_tag} ${assetBadge(a.status)}</div></div><div class="spacer"></div>
-      <div class="btn-row">${can('staff') ? html`<button class="btn" id="log">+ Log service / repair</button>` : ''}${can('storekeeper') ? html`<button class="btn primary" id="edit">Edit</button>` : ''}</div></div>
+      <div class="btn-row">${can('equipment_log') ? html`<button class="btn" id="log">+ Log service / repair</button>` : ''}${can('equipment_manage') ? html`<button class="btn primary" id="edit">Edit</button>` : ''}</div></div>
     <div class="grid grid-2">
       <div class="panel"><div class="panel-head"><h2>Details</h2></div><div class="panel-body"><dl class="detail-list">
         <dt>Category</dt><dd>${a.category || '—'}</dd>
@@ -1190,22 +1209,23 @@ function supplierForm(s, onSaved) {
 }
 PAGES.suppliers = async (view) => {
   const meta = await loadMeta(true);
-  view.innerHTML = html`<div class="page-head"><h1>Suppliers &amp; sources</h1><div class="spacer"></div>${can('storekeeper') ? html`<button class="btn primary" id="add">+ Add supplier</button>` : ''}</div>
+  view.innerHTML = html`<div class="page-head"><h1>Suppliers &amp; sources</h1><div class="spacer"></div>${can('stock_manage') ? html`<button class="btn primary" id="add">+ Add supplier</button>` : ''}</div>
     <div class="panel">${meta.suppliers.length ? html`<div class="table-wrap"><table><thead><tr><th>Name</th><th>Contact</th><th>Phone</th><th>Email</th><th>Status</th></tr></thead><tbody>
-      ${meta.suppliers.map((s) => html`<tr class="${can('storekeeper') ? 'clickable' : ''}" data-id="${s.id}"><td><strong>${s.name}</strong>${s.notes ? html`<div class="small muted">${s.notes}</div>` : ''}</td><td>${s.contact || ''}</td><td>${s.phone || ''}</td><td>${s.email || ''}</td><td>${s.active ? html`<span class="badge ok">Active</span>` : html`<span class="badge">Inactive</span>`}</td></tr>`)}
+      ${meta.suppliers.map((s) => html`<tr class="${can('stock_manage') ? 'clickable' : ''}" data-id="${s.id}"><td><strong>${s.name}</strong>${s.notes ? html`<div class="small muted">${s.notes}</div>` : ''}</td><td>${s.contact || ''}</td><td>${s.phone || ''}</td><td>${s.email || ''}</td><td>${s.active ? html`<span class="badge ok">Active</span>` : html`<span class="badge">Inactive</span>`}</td></tr>`)}
     </tbody></table></div>` : html`<div class="empty">No suppliers yet.</div>`}</div>`.s;
   const reload = async () => { await loadMeta(true); route(); };
   $('#add')?.addEventListener('click', () => supplierForm(null, reload));
-  if (can('storekeeper')) $$('[data-id]', view).forEach((tr) => tr.onclick = () => supplierForm(meta.suppliers.find((s) => String(s.id) === tr.dataset.id), reload));
+  if (can('stock_manage')) $$('[data-id]', view).forEach((tr) => tr.onclick = () => supplierForm(meta.suppliers.find((s) => String(s.id) === tr.dataset.id), reload));
 };
 
 // ---------------------------------------------------------------------------
 // Settings & users (admin)
 // ---------------------------------------------------------------------------
 PAGES.settings = async (view) => {
-  if (!can('admin')) throw new Error('Only administrators can open settings');
+  if (!can('settings')) throw new Error('You do not have access to settings');
   const meta = await loadMeta(true);
-  const { users } = await GET('/users');
+  const ua = can('admin') ? await GET('/users') : null;
+  const users = ua && ua.users;
   const st = meta.settings;
   view.innerHTML = html`<div class="page-head"><h1>Settings &amp; users</h1></div>
     <div class="grid grid-2">
@@ -1216,19 +1236,15 @@ PAGES.settings = async (view) => {
           <div><label>Expiry warning (days)</label><input name="expiry_warning_days" type="number" min="1" max="730" value="${st.expiry_warning_days}"></div>
           <div class="full"><button class="btn primary" type="submit">Save</button></div>
         </form></div></div>
-      <div class="panel"><div class="panel-head"><h2>Roles</h2></div><div class="panel-body small">
-        <dl class="detail-list">
-          <dt><strong>Administrator</strong></dt><dd>Everything, including users, settings, departments and deleting items.</dd>
-          <dt><strong>Store keeper / Pharmacist</strong></dt><dd>Add &amp; edit items, receive stock, stock counts, disposal, suppliers, equipment.</dd>
-          <dt><strong>Staff</strong></dt><dd>View stock, issue stock to departments, record returns, log equipment faults/services.</dd>
-          <dt><strong>Viewer</strong></dt><dd>Read-only: stock, transactions and reports.</dd>
-        </dl></div></div>
+      <div class="panel"><div class="panel-head"><h2>Access</h2></div><div class="panel-body small">
+        <p>Each staff account has its own access list. Open an account to choose exactly what that person can see and change: stock, equipment, each duty roster (view or edit), leave balances, reports and settings.</p>
+        <p><strong>Administrators</strong> can do everything, including managing staff accounts and deleting items.</p></div></div>
     </div>
-    <div class="panel" style="margin-top:16px"><div class="panel-head"><h2>Staff accounts</h2><span class="spacer"></span><button class="btn primary" id="adduser">+ Add user</button></div>
-      <div class="table-wrap"><table><thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Status</th><th>Last sign-in</th></tr></thead><tbody>
-      ${users.map((u) => html`<tr class="clickable" data-uid="${u.id}"><td><strong>${u.full_name}</strong><div class="small muted">${u.designation || ''}</div></td><td>${u.username}</td><td>${ROLE_LABEL[u.role]}${u.can_edit_roster && u.role !== 'admin' ? html`<div class="small muted">+ edits duty rosters</div>` : ''}</td>
+    ${users ? html`<div class="panel" style="margin-top:16px"><div class="panel-head"><h2>Staff accounts</h2><span class="spacer"></span><button class="btn primary" id="adduser">+ Add user</button></div>
+      <div class="table-wrap"><table><thead><tr><th>Name</th><th>Username</th><th>Access</th><th>Status</th><th>Last sign-in</th></tr></thead><tbody>
+      ${users.map((u) => html`<tr class="clickable" data-uid="${u.id}"><td><strong>${u.full_name}</strong><div class="small muted">${u.designation || ''}</div></td><td>${u.username}</td><td class="small">${accessSummary(u, ua.sections)}</td>
         <td>${!u.active ? html`<span class="badge">Disabled</span>` : u.locked ? html`<span class="badge bad">Locked</span>` : html`<span class="badge ok">Active</span>`}</td><td class="small muted">${u.last_login_at ? fmtDateTime(u.last_login_at) : 'Never'}</td></tr>`)}
-      </tbody></table></div></div>
+      </tbody></table></div></div>` : ''}
     <div class="grid grid-2" style="margin-top:16px">
       <div class="panel"><div class="panel-head"><h2>Departments / units</h2><span class="spacer"></span><button class="btn small" id="adddept">+ Add</button></div>
         <div class="table-wrap"><table><tbody>${meta.departments.map((d) => html`<tr class="clickable" data-did="${d.id}"><td>${d.name}</td><td>${d.active ? '' : html`<span class="badge">Inactive</span>`}</td></tr>`)}</tbody></table></div></div>
@@ -1236,8 +1252,10 @@ PAGES.settings = async (view) => {
         <div class="table-wrap"><table><tbody>${meta.categories.map((c) => html`<tr class="clickable" data-cid="${c.id}"><td>${c.name}</td><td class="small muted">${KINDS[c.kind]}</td></tr>`)}</tbody></table></div></div>
     </div>`.s;
   $('#sf').onsubmit = (e) => { e.preventDefault(); busy($('button', e.target), async () => { await PUT('/settings', formData(e.target)); await loadMeta(true); toast('Settings saved', 'ok'); renderShell(); route(); }); };
-  $('#adduser').onclick = () => userForm(null);
-  $$('[data-uid]', view).forEach((tr) => tr.onclick = () => userForm(users.find((u) => String(u.id) === tr.dataset.uid)));
+  if (users) {
+    $('#adduser').onclick = () => userForm(null, ua);
+    $$('[data-uid]', view).forEach((tr) => tr.onclick = () => userForm(users.find((u) => String(u.id) === tr.dataset.uid), ua));
+  }
   const simple = (kind, rec) => {
     const isDept = kind === 'departments';
     const m = modal(`${rec ? 'Edit' : 'Add'} ${isDept ? 'department' : 'category'}`, html`<form class="form-grid">
@@ -1264,26 +1282,101 @@ PAGES.settings = async (view) => {
   $$('[data-cid]', view).forEach((tr) => tr.onclick = () => simple('categories', meta.categories.find((d) => String(d.id) === tr.dataset.cid)));
 };
 
-function userForm(u) {
+// One line describing an account's access, for the staff accounts table
+function accessSummary(u, sections) {
+  if (u.is_admin) return html`<strong>Administrator</strong><div class="muted">Full access</div>`;
+  const p = new Set(u.perms || []);
+  const parts = [];
+  for (const k of ['stock_manage', 'stock_issue', 'stock_view']) if (p.has(k)) { parts.push(PERM_SHORT[k]); break; }
+  for (const k of ['equipment_manage', 'equipment_log', 'equipment_view']) if (p.has(k)) { parts.push(PERM_SHORT[k]); break; }
+  const ro = Object.keys(sections).filter((k) => p.has('roster_view_' + k) || p.has('roster_edit_' + k));
+  if (ro.length) parts.push('Roster: ' + ro.map((k) => (sections[k] === 'Health Care Attendants & Drivers' ? 'HCA & Drivers' : sections[k]) + (p.has('roster_edit_' + k) ? ' (edit)' : '')).join(', '));
+  for (const k of ['leave_edit', 'leave_view']) if (p.has(k)) { parts.push(PERM_SHORT[k]); break; }
+  for (const k of ['reports', 'settings']) if (p.has(k)) parts.push(PERM_SHORT[k]);
+  return parts.length ? parts.join(' · ') : html`<span class="muted">No access yet</span>`;
+}
+
+// Access suggested for a designation: the roster it belongs to, plus everyday stock and equipment use
+function suggestedPerms(sections) {
+  return ['stock_view', 'stock_issue', 'equipment_view', 'equipment_log', 'leave_view', ...sections.map((s) => 'roster_view_' + s)];
+}
+
+function userForm(u, ctx) {
   const isNew = !u;
-  u = u || { role: 'staff', active: true };
+  u = u || { active: true, perms: [], is_admin: false };
+  const desigs = ctx.designations || [];
+  const sections = ctx.sections || {};
+  const known = desigs.some((d) => d.designation === u.designation);
+  const has = new Set(u.perms || []);
+  const ck = (k) => (has.has(k) ? raw('checked') : '');
+  const byRoster = Object.keys(sections).map((sec) => ({ sec, name: sections[sec], list: desigs.filter((d) => d.section === sec) })).filter((g) => g.list.length);
   const m = modal(isNew ? 'Add staff account' : 'Edit staff account', html`<form class="form-grid">
     <div><label>Full name *</label><input name="full_name" required value="${u.full_name || ''}"></div>
-    <div><label>Designation</label><input name="designation" value="${u.designation || ''}" placeholder="e.g. Staff Nurse, Pharmacist"></div>
+    <div><label>Designation *</label><select name="desig_pick" required>
+        <option value="">Choose from the duty roster…</option>
+        ${byRoster.map((g) => html`<optgroup label="${g.name}">${g.list.map((d) => html`<option value="${d.designation}" data-sec="${d.section}" ${u.designation === d.designation ? raw('selected') : ''}>${d.designation}</option>`)}</optgroup>`)}
+        <option value="__other" ${u.designation && !known ? raw('selected') : ''}>Other (type it in)…</option>
+      </select>
+      <input name="desig_other" class="${u.designation && !known ? '' : 'hidden'}" style="margin-top:6px" placeholder="e.g. Pharmacist" value="${known ? '' : u.designation || ''}"></div>
     <div><label>Username *</label><input name="username" required ${!isNew ? raw('disabled') : ''} value="${u.username || ''}" autocapitalize="none" pattern="[A-Za-z0-9._\\-]{3,50}"></div>
-    <div><label>Role *</label><select name="role">${Object.entries(ROLE_LABEL).map(([k, l]) => html`<option value="${k}" ${u.role === k ? raw('selected') : ''}>${l}</option>`)}</select></div>
     <div><label>${isNew ? 'Temporary password *' : 'Reset password'}</label><input name="${isNew ? 'password' : 'new_password'}" type="text" minlength="8" ${isNew ? raw('required') : ''} autocomplete="off" placeholder="${isNew ? 'min. 8 characters' : 'leave blank to keep'}">
       <div class="field-hint">They will be asked to change it on first sign-in.</div></div>
-    <div><label class="check" style="margin-top:24px"><input type="checkbox" name="can_edit_roster" ${u.can_edit_roster ? raw('checked') : ''}> Can edit duty rosters</label>
-      <div class="field-hint">Administrators can always edit rosters.</div></div>
-    ${!isNew ? html`<div><label class="check" style="margin-top:24px"><input type="checkbox" name="active" ${u.active ? raw('checked') : ''}> Account active</label>
+    ${!isNew ? html`<div class="full"><label class="check"><input type="checkbox" name="active" ${u.active ? raw('checked') : ''}> Account active</label>
       ${u.locked ? html`<label class="check"><input type="checkbox" name="unlock" checked> Unlock (too many failed sign-ins)</label>` : ''}</div>` : ''}
+    <div class="full access-box">
+      <div class="access-head"><strong>Access</strong><span class="spacer"></span>
+        <button type="button" class="btn small" data-q="all">Select all</button><button type="button" class="btn small" data-q="view">View only</button><button type="button" class="btn small" data-q="none">Clear</button></div>
+      <label class="check access-admin"><input type="checkbox" name="is_admin" ${u.is_admin ? raw('checked') : ''}> <span><strong>Administrator</strong> — full access to everything, including staff accounts and deleting items</span></label>
+      <div class="access-grid" id="permGrid">
+        ${PERM_GROUPS.map((g) => html`<fieldset><legend>${g.name}</legend>
+          ${g.roster ? html`<table class="access-roster"><thead><tr><th></th><th>View</th><th>Edit</th></tr></thead><tbody>
+            ${Object.entries(sections).map(([k, n]) => html`<tr><td>${n}</td><td><input type="checkbox" data-perm="roster_view_${k}" aria-label="View ${n} roster" ${ck('roster_view_' + k)}></td><td><input type="checkbox" data-perm="roster_edit_${k}" aria-label="Edit ${n} roster" ${ck('roster_edit_' + k)}></td></tr>`)}
+          </tbody></table>`
+          : g.perms.map(([k, l]) => html`<label class="check"><input type="checkbox" data-perm="${k}" ${ck(k)}> ${l}</label>`)}
+        </fieldset>`)}
+      </div>
+      <div class="field-hint" id="permHint">${isNew ? 'Choose a designation to fill in suggested access, then tick or untick anything.' : ''}</div>
+    </div>
   </form>`, { wide: true, foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
+  const f = $('form', m.el);
+  const boxes = $$('[data-perm]', f);
+  const box = (k) => boxes.find((b) => b.dataset.perm === k);
+  const adminBox = f.elements.is_admin;
+  const syncAdmin = () => { $('#permGrid', m.el).classList.toggle('disabled', adminBox.checked); boxes.forEach((b) => { b.disabled = adminBox.checked; }); };
+  adminBox.onchange = syncAdmin; syncAdmin();
+  // Editing or managing something needs viewing it; un-ticking "view" also un-ticks what depends on it
+  const NEEDS = { stock_issue: 'stock_view', stock_manage: 'stock_view', equipment_log: 'equipment_view', equipment_manage: 'equipment_view', leave_edit: 'leave_view',
+    ...Object.fromEntries(Object.keys(sections).map((k) => ['roster_edit_' + k, 'roster_view_' + k])) };
+  boxes.forEach((b) => b.addEventListener('change', () => {
+    const k = b.dataset.perm;
+    if (b.checked && NEEDS[k]) box(NEEDS[k]).checked = true;
+    if (!b.checked) Object.entries(NEEDS).forEach(([dep, base]) => { if (base === k) box(dep).checked = false; });
+  }));
+  $$('[data-q]', m.el).forEach((btn) => btn.onclick = () => {
+    const q = btn.dataset.q;
+    adminBox.checked = false; syncAdmin();
+    boxes.forEach((b) => { b.checked = q === 'all' || (q === 'view' && (/_view(_|$)/.test(b.dataset.perm) || b.dataset.perm === 'reports')); });
+  });
+  const pick = f.elements.desig_pick, other = f.elements.desig_other;
+  pick.onchange = () => {
+    other.classList.toggle('hidden', pick.value !== '__other');
+    if (pick.value === '__other') { other.focus(); return; }
+    const secs = desigs.filter((d) => d.designation === pick.value).map((d) => d.section);
+    if (!secs.length || adminBox.checked) return;
+    const want = new Set(suggestedPerms(secs));
+    boxes.forEach((b) => { b.checked = want.has(b.dataset.perm); });
+    $('#permHint', m.el).textContent = `Suggested access for ${pick.value} filled in — change anything you like before saving.`;
+  };
   $('[data-a=c]', m.el).onclick = m.close;
   $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
-    const f = $('form', m.el);
+    if (pick.value === '__other') other.required = true; else other.required = false;
     if (!f.reportValidity()) return;
-    isNew ? await POST('/users', formData(f)) : await PUT('/users/' + u.id, formData(f));
+    const body = formData(f);
+    body.designation = pick.value === '__other' ? other.value.trim() : pick.value;
+    delete body.desig_pick; delete body.desig_other;
+    body.permissions = boxes.filter((b) => b.checked).map((b) => b.dataset.perm);
+    if (!body.is_admin && !body.permissions.length && !(await confirmBox('No access', 'This account has no access ticked, so the person will only see the dashboard and their own account. Save anyway?', 'Save'))) return;
+    isNew ? await POST('/users', body) : await PUT('/users/' + u.id, body);
     m.close(); toast('Account saved', 'ok'); route();
   });
 }
@@ -2043,7 +2136,7 @@ function rosterConfigModal(section, d) {
 PAGES.account = async (view) => {
   view.innerHTML = html`<div class="page-head"><h1>My account</h1></div>
     <div class="grid grid-2"><div class="panel"><div class="panel-head"><h2>Profile</h2></div><div class="panel-body"><dl class="detail-list">
-      <dt>Name</dt><dd>${S.user.full_name}</dd><dt>Designation</dt><dd>${S.user.designation || '—'}</dd><dt>Username</dt><dd>${S.user.username}</dd><dt>Role</dt><dd>${ROLE_LABEL[S.user.role]}</dd></dl></div></div>
+      <dt>Name</dt><dd>${S.user.full_name}</dd><dt>Designation</dt><dd>${S.user.designation || '—'}</dd><dt>Username</dt><dd>${S.user.username}</dd><dt>Access</dt><dd>${S.user.is_admin ? 'Administrator (full access)' : accessSummary(S.user, ROSTERS)}</dd></dl></div></div>
     <div class="panel"><div class="panel-head"><h2>Change password</h2></div><div class="panel-body">
       <form id="pf" class="form-grid">
         <div class="full"><label>Current password</label><input name="current_password" type="password" required autocomplete="current-password"></div>
