@@ -1427,7 +1427,7 @@ function rosterSheet(d, edit) {
     <div class="roster-top">
       <div class="roster-org">${(S.settings.center_name || '').toUpperCase()}<br>${(S.settings.center_address || '').toUpperCase()}</div>
       <div class="roster-title">${c.title}</div>
-      <img class="roster-logo" src="/img/emblem.jpg" alt="Emblem of the Maldives">
+      <div class="roster-logo"><img src="/img/ihc-logo.png" alt="Inguraidhoo Health Center logo"><img src="/img/emblem.jpg" alt="Emblem of the Maldives"></div>
     </div>
     <div class="roster-period">Period: ${longDate(d.days[0])} to ${longDate(d.days[6])}</div>
     <div class="table-wrap"><table class="roster ${edit ? 'editing' : ''}">

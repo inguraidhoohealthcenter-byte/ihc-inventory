@@ -80,7 +80,7 @@ function jpegSize(b) {
   return null;
 }
 export const logoReady = typeof fetch === 'function' && typeof location !== 'undefined'
-  ? fetch('/img/emblem.jpg').then((r) => (r.ok ? r.arrayBuffer() : null)).then((buf) => {
+  ? fetch('/img/logos.jpg').then((r) => (r.ok ? r.arrayBuffer() : null)).then((buf) => {
     if (!buf) return;
     const bytes = new Uint8Array(buf); const size = jpegSize(bytes);
     if (size) LOGO = { bytes, ...size };
@@ -110,6 +110,14 @@ export function logoParts({ col, row = 0, colOffPx = 0, rowOffPx = 0, heightPx =
 }
 // Column width in characters -> pixels (Calibri 11, as Excel does it)
 export const colPx = (chars) => Math.floor(chars * 7 + 5);
+// The logos right-aligned against the right edge of column `lastCol`, spreading left over earlier columns if needed.
+export function logoAtRight(widths, lastCol, heightPx, rowOffPx = 0) {
+  const first = logoParts({ col: lastCol, heightPx });
+  if (!first) return null;
+  let col = lastCol, room = colPx(widths[lastCol]) - first.width - 4;
+  while (room < 0 && col > 0) { col--; room += colPx(widths[col]); }
+  return logoParts({ col, heightPx, colOffPx: Math.max(0, room), rowOffPx });
+}
 
 // ---------- Styles ----------
 // Cell styles are generated as kind x tint.
@@ -240,10 +248,8 @@ export async function downloadXLSX(filename, headers, rows, opts = {}) {
     return Math.min(Math.max(w, 8), kinds[ci] === 'text' ? 45 : 18);
   });
 
-  // Emblem in the top-right corner (rows 1–3), right-aligned in the last column
-  const logoH = 52;
-  let logo = getLogo() ? logoParts({ col: ncol - 1, heightPx: logoH }) : null;
-  if (logo) logo = logoParts({ col: ncol - 1, heightPx: logoH, colOffPx: colPx(widths[ncol - 1]) - logo.width - 4, rowOffPx: 2 });
+  // Health centre logo + emblem in the top-right corner (rows 1–3)
+  const logo = logoAtRight(widths, ncol - 1, 52, 2);
   const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
 <sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>

@@ -10,7 +10,7 @@
 // oc on-call text, x extra-row cell, xoc extra on-call cell, xl extra-row label,
 // cl duty-count label, cc duty-count shift name, cn duty-count number, ct duty-count total.
 
-import { zip, xmlEsc, colName, logoReady, getLogo, logoParts, colPx } from './xlsx.js';
+import { zip, xmlEsc, colName, logoReady, getLogo, logoAtRight } from './xlsx.js';
 
 const COLORS = {
   green: 'A9D18E', off: 'F8CBAD', leave: 'FFF2CC', extra: 'E7E6E6', fri: 'F1F1F1',
@@ -135,10 +135,8 @@ export async function downloadRosterXlsx(model, filename, sheetName = 'Roster') 
   const lastRow = y + 3;
 
   const widths = [20, 28, 12.5, 12.5, 12.5, 12.5, 12.5, 12.5, 12.5];
-  // Emblem in the top-right corner, as on the roster in the app
-  const logoH = 54;
-  let logo = getLogo() ? logoParts({ col: 8, heightPx: logoH }) : null;
-  if (logo) logo = logoParts({ col: 8, heightPx: logoH, colOffPx: colPx(widths[8]) - logo.width - 4, rowOffPx: 1 });
+  // Health centre logo + emblem in the top-right corner, as on the roster in the app
+  const logo = logoAtRight(widths, 8, 54, 1);
   const sheetData = [...rows.keys()].sort((a, b) => a - b).map((r) => {
     const cells = [...rows.get(r).entries()].sort((a, b) => a[0] - b[0]).map(([, x]) => x).join('');
     return `<row r="${r}"${heights.has(r) ? ` ht="${heights.get(r)}" customHeight="1"` : ''}>${cells}</row>`;
@@ -229,7 +227,7 @@ export async function downloadRosterPdf(model, filename) {
   const tw = textW(model.title, 'TB', tsize);
   center(model.title, PW / 2, y + 15, 'TB', tsize);
   stroke(COLORS.text); line(PW / 2 - tw / 2, y + 17, PW / 2 + tw / 2, y + 17, 0.8);
-  // emblem in the top-right corner
+  // health centre logo + emblem in the top-right corner
   if (logo) {
     const ih = 34, iw = ih * logo.w / logo.h, ix = PW - M - iw, iy = y - 4;
     ops.push(`q ${iw.toFixed(2)} 0 0 ${ih} ${ix.toFixed(2)} ${Y(iy + ih)} cm /Im1 Do Q`);
