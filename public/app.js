@@ -1962,7 +1962,7 @@ PAGES.roster = async (view, { id, query }) => {
       <button class="btn small primary" id="autoFill">✨ Auto-fill week</button>
       ${lastAutoFill && lastAutoFill.section === section && lastAutoFill.week === d.week_start ? html`<button class="btn small" id="undoFill">↶ Undo auto-fill</button>` : ''}
       <button class="btn small" id="copyPrev">Copy last week</button>
-      <button class="btn small" id="clearWk">Clear week</button>
+      <button class="btn small danger" id="clearWk">🗑 Clear week</button>
       <button class="btn small" id="staffBtn">Staff list</button>
       ${(ROSTER_RULES[section] || []).some((r) => r.nights === 'pairs') ? html`<button class="btn small" id="nightBtn">☾ Night order</button>` : ''}
       <button class="btn small" id="cfgBtn">Roster settings</button>
@@ -2111,9 +2111,17 @@ PAGES.roster = async (view, { id, query }) => {
     if (!(await confirmBox('Copy last week', `Copy the roster of ${fmtDate(addDays(d.week_start, -7))} – ${fmtDate(addDays(d.week_start, -1))} into this week? Anything already entered this week will be replaced.`, 'Copy'))) return;
     busy(e.target, async () => { const r = await POST(`/roster/${section}/copy`, { week: d.week_start }); toast(`${r.copied} shifts copied`, 'ok'); route(); });
   };
-  $('#clearWk', view).onclick = async (e) => {
-    if (!(await confirmBox('Clear week', 'Remove every shift from this week on this roster?', 'Clear week'))) return;
-    busy(e.target, async () => { await POST(`/roster/${section}/clear`, { week: d.week_start }); route(); });
+  $('#clearWk', view).onclick = () => {
+    const m = modal('Clear this week', html`<p>Remove the entries of <strong>${fmtDate(d.days[0])} – ${fmtDate(d.days[6])}</strong> on the ${ROSTERS[section]} roster, so you can enter them again or use Auto-fill.</p>
+      <p class="small muted">On-call and break release rows are cleared too. This cannot be undone.</p>`,
+      { foot: html`<button class="btn" data-a="c" style="margin-right:auto">Cancel</button><button class="btn" data-a="keep">Clear shifts, keep leave</button><button class="btn danger" data-a="all">Clear everything</button>` });
+    $('[data-a=c]', m.el).onclick = m.close;
+    const run = (keep) => (e) => busy(e.target, async () => {
+      const r = await POST(`/roster/${section}/clear`, { week: d.week_start, keep_leave: keep });
+      m.close(); lastAutoFill = null; toast(`${r.removed} box${r.removed === 1 ? '' : 'es'} cleared${keep ? ' — leave kept' : ''}`, 'ok'); route();
+    });
+    $('[data-a=keep]', m.el).onclick = run(true);
+    $('[data-a=all]', m.el).onclick = run(false);
   };
   $('#staffBtn', view).onclick = () => rosterStaffModal(section, d);
   $('#cfgBtn', view).onclick = () => rosterConfigModal(section, d);
