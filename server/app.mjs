@@ -831,7 +831,7 @@ route('GET', '/users', async ({ user }) => {
   need(user, 'admin');
   const users = await q(`select id, username, full_name, designation, role, active, can_edit_roster, permissions, last_login_at, created_at, locked_until > now() as locked from users order by full_name`);
   // Designations used on the duty rosters, for the account form
-  const designations = await q(`select section, designation, count(*)::int as staff from roster_staff where active group by section, designation
+  const designations = await q(`select section, designation, count(*)::int as staff from roster_staff where active and section <> 'other' group by section, designation
                                 order by case section when 'hca' then 1 when 'nurses' then 2 else 3 end, min(sort_order), designation`);
   return { users: users.map((u) => ({ ...u, is_admin: u.role === 'admin', perms: [...permsOf(u)] })), perms: PERMS, sections: ROSTER_SECTIONS,
     designations: designations.map((d) => ({ ...d, roster: ROSTER_SECTIONS[d.section] || d.section })) };
@@ -970,6 +970,8 @@ route('POST', '/assets/:id/log', async ({ user, body, params }) => {
 
 // ----- Duty rosters -----
 const ROSTER_SECTIONS = { hca: 'Health Care Attendants & Drivers', nurses: 'Nurses', doctors: 'CSO' };
+// Staff kept only for the leave balance (not on any duty roster) are stored with section 'other'
+const sectionName = (s) => ROSTER_SECTIONS[s] || (s === 'other' ? 'Not on a duty roster' : s);
 const SIGS = (a, b, c) => [
   { label: 'Prepared By', name: a[0], title: a[1] },
   { label: 'Checked By', name: b[0], title: b[1] },
@@ -1066,11 +1068,11 @@ route('GET', '/roster-leave', async ({ user, url }) => {
       where e.duty_date = $1 and s.active order by s.section, s.sort_order, s.name`, [date]);
   const people = rows.map((r) => ({ ...r, code: leaveCode(r.value) }))
     .filter((r) => ROSTER_LEAVE_TYPES[r.code])
-    .map((r) => ({ roster: ROSTER_SECTIONS[r.section] || r.section, section: r.section, name: r.name, designation: r.designation, code: r.code }));
+    .map((r) => ({ roster: sectionName(r.section), section: r.section, name: r.name, designation: r.designation, code: r.code }));
   const counts = {};
   for (const p of people) counts[p.code] = (counts[p.code] || 0) + 1;
   // Staff numbers for the dashboard: everyone active on a roster, and who works a shift that day
-  const staffTotal = (await q1(`select count(*)::int as n from roster_staff where active`)).n;
+  const staffTotal = (await q1(`select count(*)::int as n from roster_staff where active and section <> 'other'`)).n;
   const duty = {};
   for (const r of rows) {
     const code = leaveCode(r.value);
@@ -1301,10 +1303,10 @@ route('GET', '/leave-balance', async ({ user, url }) => {
   const date = dateOrNull(url.searchParams.get('date')) || todayMV();
   const types = await leaveEntitlements();
   const staff = await q(`select id, section, designation, name, joined_date::text as joined_date from roster_staff where active
-                         order by case section when 'hca' then 1 when 'nurses' then 2 else 3 end, sort_order, name`);
+                         order by case section when 'hca' then 1 when 'nurses' then 2 when 'doctors' then 3 else 4 end, sort_order, name`);
   const entries = staff.length ? await leaveRows(staff, addDaysISO(date, -367), addDaysISO(date, 367)) : {};
   const adjs = staff.length ? await leaveAdjustments(staff) : {};
-  const out = staff.map((s) => { const r = leaveFor(s, date, types, entries[s.id], adjs[s.id]); return { ...s, roster: ROSTER_SECTIONS[s.section] || s.section, year: r.year, balance: r.balance }; });
+  const out = staff.map((s) => { const r = leaveFor(s, date, types, entries[s.id], adjs[s.id]); return { ...s, roster: sectionName(s.section), year: r.year, balance: r.balance }; });
   return { date, types, staff: out, can_edit: can(user, 'leave_edit') };
 });
 route('GET', '/leave-balance/:id', async ({ user, params, url }) => {
@@ -1314,7 +1316,7 @@ route('GET', '/leave-balance/:id', async ({ user, params, url }) => {
   const types = await leaveEntitlements();
   const entries = await leaveRows([s], addDaysISO(date, -367), addDaysISO(date, 367));
   const adjs = await leaveAdjustments([s]);
-  return { ...s, roster: ROSTER_SECTIONS[s.section] || s.section, types, ...leaveFor(s, date, types, entries[s.id], adjs[s.id]) };
+  return { ...s, roster: sectionName(s.section), other: s.section === 'other', types, ...leaveFor(s, date, types, entries[s.id], adjs[s.id]) };
 });
 // Manual adjustment: body { date, as_of, left: { AL: 12, ... }, note }. A blank figure removes that type's adjustment.
 route('PUT', '/leave-balance/:id/adjust', async ({ user, params, body }) => {
@@ -1344,6 +1346,47 @@ route('PUT', '/roster-staff/:id/joined', async ({ user, params, body }) => {
   const joined = dateOrNull(body.joined_date, 'Joined date');
   const r = await q1(`update roster_staff set joined_date = $2 where id = $1 returning id`, [intOrNull(params.id), joined]);
   if (!r) fail(404, 'Not found');
+  return { ok: true };
+});
+// ----- Staff not on a duty roster: kept in the leave balance, leave recorded by dates -----
+const otherStaff = async (id) => (await q1(`select id, name from roster_staff where id = $1 and section = 'other'`, [intOrNull(id)])) ?? fail(404, 'Not found');
+route('POST', '/leave-staff', async ({ user, body }) => {
+  needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
+  return q1(`insert into roster_staff(section, designation, name, sort_order, joined_date) values ('other', $1, $2, 0, $3) returning id`,
+    [reqStr(body.designation, 'Designation', 120), reqStr(body.name, 'Name', 120), dateOrNull(body.joined_date, 'Joined date')]);
+});
+route('PUT', '/leave-staff/:id', async ({ user, params, body }) => {
+  needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
+  const s = await otherStaff(params.id);
+  await q(`update roster_staff set designation = $2, name = $3, active = $4 where id = $1`,
+    [s.id, reqStr(body.designation, 'Designation', 120), reqStr(body.name, 'Name', 120), body.active === undefined ? true : bool(body.active)]);
+  return { ok: true };
+});
+// Record leave for every day from..to (body { code, from, to }); replaces whatever was recorded on those days
+route('POST', '/leave-staff/:id/leave', async ({ user, params, body }) => {
+  needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
+  const s = await otherStaff(params.id);
+  const types = await leaveEntitlements();
+  const code = String(body.code || '').toUpperCase();
+  if (!types.some((t) => t.code === code)) fail(400, 'Choose the type of leave');
+  const from = dateOrNull(body.from, 'From') ?? fail(400, 'Choose the first day of leave');
+  const to = dateOrNull(body.to, 'To') || from;
+  if (to < from) fail(400, 'The last day must be on or after the first day');
+  const dates = [];
+  for (let d = from; d <= to; d = addDaysISO(d, 1)) { dates.push(d); if (dates.length > 366) fail(400, 'That is more than a year'); }
+  await tx(async (t) => {
+    for (const d of dates) {
+      await t.q(`insert into roster_entries(section, row_key, duty_date, value, updated_by) values ('other', $1, $2, $3, $4)
+                 on conflict (section, row_key, duty_date) do update set value = excluded.value, updated_by = excluded.updated_by, updated_at = now()`, ['s' + s.id, d, code, user.id]);
+    }
+  });
+  return { days: dates.length };
+});
+route('DELETE', '/leave-staff/:id/leave', async ({ user, params, url }) => {
+  needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
+  const s = await otherStaff(params.id);
+  const date = dateOrNull(url.searchParams.get('date'), 'Date') ?? fail(400, 'Choose a date');
+  await q(`delete from roster_entries where section = 'other' and row_key = $1 and duty_date = $2`, ['s' + s.id, date]);
   return { ok: true };
 });
 route('PUT', '/leave-entitlements', async ({ user, body }) => {
