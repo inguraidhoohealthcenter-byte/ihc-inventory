@@ -1306,18 +1306,11 @@ function userForm(u, ctx) {
   u = u || { active: true, perms: [], is_admin: false };
   const desigs = ctx.designations || [];
   const sections = ctx.sections || {};
-  const known = desigs.some((d) => d.designation === u.designation);
   const has = new Set(u.perms || []);
   const ck = (k) => (has.has(k) ? raw('checked') : '');
-  const byRoster = Object.keys(sections).map((sec) => ({ sec, name: sections[sec], list: desigs.filter((d) => d.section === sec) })).filter((g) => g.list.length);
   const m = modal(isNew ? 'Add staff account' : 'Edit staff account', html`<form class="form-grid">
     <div><label>Full name *</label><input name="full_name" required value="${u.full_name || ''}"></div>
-    <div><label>Designation *</label><select name="desig_pick" required>
-        <option value="">Choose from the duty roster…</option>
-        ${byRoster.map((g) => html`<optgroup label="${g.name}">${g.list.map((d) => html`<option value="${d.designation}" data-sec="${d.section}" ${u.designation === d.designation ? raw('selected') : ''}>${d.designation}</option>`)}</optgroup>`)}
-        <option value="__other" ${u.designation && !known ? raw('selected') : ''}>Other (type it in)…</option>
-      </select>
-      <input name="desig_other" class="${u.designation && !known ? '' : 'hidden'}" style="margin-top:6px" placeholder="e.g. Pharmacist" value="${known ? '' : u.designation || ''}"></div>
+    <div><label>Designation</label><input name="designation" value="${u.designation || ''}" placeholder="e.g. Staff Nurse, Administration Officer" maxlength="120"></div>
     <div><label>Username *</label><input name="username" required ${!isNew ? raw('disabled') : ''} value="${u.username || ''}" autocapitalize="none" pattern="[A-Za-z0-9._\\-]{3,50}"></div>
     <div><label>${isNew ? 'Temporary password *' : 'Reset password'}</label><input name="${isNew ? 'password' : 'new_password'}" type="text" minlength="8" ${isNew ? raw('required') : ''} autocomplete="off" placeholder="${isNew ? 'min. 8 characters' : 'leave blank to keep'}">
       <div class="field-hint">They will be asked to change it on first sign-in.</div></div>
@@ -1335,7 +1328,7 @@ function userForm(u, ctx) {
           : g.perms.map(([k, l]) => html`<label class="check"><input type="checkbox" data-perm="${k}" ${ck(k)}> ${l}</label>`)}
         </fieldset>`)}
       </div>
-      <div class="field-hint" id="permHint">${isNew ? 'Choose a designation to fill in suggested access, then tick or untick anything.' : ''}</div>
+      <div class="field-hint" id="permHint">${isNew ? 'Tick what this person can see and change.' : ''}</div>
     </div>
   </form>`, { wide: true, foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
   const f = $('form', m.el);
@@ -1357,23 +1350,21 @@ function userForm(u, ctx) {
     adminBox.checked = false; syncAdmin();
     boxes.forEach((b) => { b.checked = q === 'all' || (q === 'view' && (/_view(_|$)/.test(b.dataset.perm) || b.dataset.perm === 'reports')); });
   });
-  const pick = f.elements.desig_pick, other = f.elements.desig_other;
-  pick.onchange = () => {
-    other.classList.toggle('hidden', pick.value !== '__other');
-    if (pick.value === '__other') { other.focus(); return; }
-    const secs = desigs.filter((d) => d.designation === pick.value).map((d) => d.section);
-    if (!secs.length || adminBox.checked) return;
+  // New account whose designation matches one on a duty roster: tick suggested access (only while nothing is ticked yet)
+  const dz = f.elements.designation;
+  dz.onchange = () => {
+    const v = dz.value.trim().toLowerCase();
+    const secs = desigs.filter((d) => d.designation.toLowerCase() === v).map((d) => d.section);
+    if (!isNew || !secs.length || adminBox.checked || boxes.some((b) => b.checked)) return;
     const want = new Set(suggestedPerms(secs));
     boxes.forEach((b) => { b.checked = want.has(b.dataset.perm); });
-    $('#permHint', m.el).textContent = `Suggested access for ${pick.value} filled in — change anything you like before saving.`;
+    $('#permHint', m.el).textContent = 'Suggested access filled in from the duty roster — change anything you like before saving.';
   };
   $('[data-a=c]', m.el).onclick = m.close;
   $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
-    if (pick.value === '__other') other.required = true; else other.required = false;
     if (!f.reportValidity()) return;
     const body = formData(f);
-    body.designation = pick.value === '__other' ? other.value.trim() : pick.value;
-    delete body.desig_pick; delete body.desig_other;
+    body.designation = body.designation.trim();
     body.permissions = boxes.filter((b) => b.checked).map((b) => b.dataset.perm);
     if (!body.is_admin && !body.permissions.length && !(await confirmBox('No access', 'This account has no access ticked, so the person will only see the dashboard and their own account. Save anyway?', 'Save'))) return;
     isNew ? await POST('/users', body) : await PUT('/users/' + u.id, body);
