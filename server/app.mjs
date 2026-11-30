@@ -1187,8 +1187,10 @@ route('POST', '/roster/:section/clear', async ({ user, params, body }) => {
   needRosterEditor(user, params.section);
   const section = rosterSection(params.section);
   const start = weekStart(body.week);
-  await q(`delete from roster_entries where section=$1 and duty_date between $2 and $3`, [section, start, addDaysISO(start, 6)]);
-  return { ok: true };
+  // keep_leave: remove shifts, OFF and the extra rows, but keep leave (AL, SL, SL*, FRL, ML, PL, SPL)
+  const r = await q(`delete from roster_entries where section=$1 and duty_date between $2 and $3
+                     and not ($4 and upper(value) ~ '^(AL|SL|FRL|ML|PL|SPL)') returning 1`, [section, start, addDaysISO(start, 6), bool(body.keep_leave)]);
+  return { ok: true, removed: r.length };
 });
 function rosterStaffFields(body) {
   return [reqStr(body.designation, 'Designation', 120), reqStr(body.name, 'Name', 120), intOrNull(body.sort_order) ?? 0];
