@@ -110,6 +110,38 @@ const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const SESSION_DAYS = 7;
 const ROLE_RANK = { viewer: 1, staff: 2, storekeeper: 3, admin: 4 };
 const ROLES = Object.keys(ROLE_RANK);
+// What a non-admin account may do. Administrators can do everything, including managing user accounts.
+const PERMS = ['stock_view', 'stock_issue', 'stock_manage', 'equipment_view', 'equipment_log', 'equipment_manage',
+  'roster_view_hca', 'roster_edit_hca', 'roster_view_nurses', 'roster_edit_nurses', 'roster_view_doctors', 'roster_edit_doctors',
+  'leave_view', 'leave_edit', 'reports', 'settings'];
+// Accounts made before access lists existed: work out their access from the old role
+function legacyPerms(u) {
+  const r = ROLE_RANK[u.role] || 1;
+  const p = ['stock_view', 'equipment_view', 'reports', 'leave_view', 'roster_view_hca', 'roster_view_nurses', 'roster_view_doctors'];
+  if (r >= 2) p.push('stock_issue', 'equipment_log');
+  if (r >= 3) p.push('stock_manage', 'equipment_manage');
+  if (u.can_edit_roster) p.push('roster_edit_hca', 'roster_edit_nurses', 'roster_edit_doctors', 'leave_edit');
+  return p;
+}
+function permsOf(u) {
+  if (!u) return new Set();
+  if (u.role === 'admin') return new Set(PERMS);
+  return new Set(Array.isArray(u.permissions) ? u.permissions.filter((x) => PERMS.includes(x)) : legacyPerms(u));
+}
+const can = (u, p) => !!u && (u.role === 'admin' || permsOf(u).has(p));
+function needPerm(user, p, msg) {
+  if (!user) fail(401, 'Please sign in');
+  if (!can(user, p)) fail(403, msg || 'You do not have permission to do this');
+}
+// A cleaned access list from a form: only known keys; edit/manage also gives view
+function cleanPerms(list) {
+  const set = new Set((Array.isArray(list) ? list : []).filter((x) => PERMS.includes(x)));
+  if (set.has('stock_manage') || set.has('stock_issue')) set.add('stock_view');
+  if (set.has('equipment_manage') || set.has('equipment_log')) set.add('equipment_view');
+  for (const sec of ['hca', 'nurses', 'doctors']) if (set.has('roster_edit_' + sec)) set.add('roster_view_' + sec);
+  if (set.has('leave_edit')) set.add('leave_view');
+  return PERMS.filter((x) => set.has(x));
+}
 
 async function createSession(userId) {
   const token = crypto.randomBytes(32).toString('base64url');
@@ -126,7 +158,7 @@ async function authUser(req) {
   const m = h.match(/^Bearer\s+(.+)$/i);
   if (!m) return null;
   const row = await q1(
-    `select u.id, u.username, u.full_name, u.designation, u.role, u.must_change_password, u.can_edit_roster
+    `select u.id, u.username, u.full_name, u.designation, u.role, u.must_change_password, u.can_edit_roster, u.permissions
        from sessions s join users u on u.id = s.user_id
       where s.token_hash = $1 and s.expires_at > now() and u.active`,
     [sha256(m[1])],
@@ -322,7 +354,7 @@ route('POST', '/logout', async ({ req }) => {
 
 route('GET', '/me', async ({ user }) => {
   need(user, 'viewer');
-  return { user, settings: await getSettings() };
+  return { user: { ...user, is_admin: user.role === 'admin', perms: [...permsOf(user)] }, settings: await getSettings() };
 });
 
 route('POST', '/me/password', async ({ user, body }) => {
@@ -404,7 +436,7 @@ route('GET', '/dashboard', async ({ user }) => {
 
 // ----- Items -----
 route('GET', '/items', async ({ user, url }) => {
-  need(user, 'viewer');
+  needPerm(user, 'stock_view');
   const days = await warnDays();
   const p = url.searchParams;
   const where = [];
@@ -425,7 +457,7 @@ route('GET', '/items', async ({ user, url }) => {
 });
 
 route('GET', '/items/:id', async ({ user, params }) => {
-  need(user, 'viewer');
+  needPerm(user, 'stock_view');
   const id = intOrNull(params.id);
   const item = await q1(`${ITEM_SELECT} where i.id = $2`, [await warnDays(), id]);
   if (!item) fail(404, 'Item not found');
@@ -461,7 +493,7 @@ function itemFields(body) {
 }
 
 route('POST', '/items', async ({ user, body }) => {
-  need(user, 'storekeeper');
+  needPerm(user, 'stock_manage');
   const f = itemFields(body);
   const cat = await q1(`select kind from categories where id = $1`, [f.category_id]);
   if (!cat) fail(400, 'Unknown category');
@@ -491,7 +523,7 @@ route('POST', '/items', async ({ user, body }) => {
 });
 
 route('PUT', '/items/:id', async ({ user, body, params }) => {
-  need(user, 'storekeeper');
+  needPerm(user, 'stock_manage');
   const f = itemFields(body);
   const code = reqStr(body.code, 'Item code', 40);
   try {
@@ -543,7 +575,7 @@ function lines(body) {
 }
 
 route('POST', '/stock/receive', async ({ user, body }) => {
-  need(user, 'storekeeper');
+  needPerm(user, 'stock_manage');
   const hdr = header(body);
   const ls = lines(body);
   const results = await tx(async (t) => {
@@ -555,7 +587,7 @@ route('POST', '/stock/receive', async ({ user, body }) => {
 });
 
 route('POST', '/stock/issue', async ({ user, body }) => {
-  need(user, 'staff');
+  needPerm(user, 'stock_issue');
   const hdr = header(body);
   if (!hdr.department_id) fail(400, 'Choose the department / unit receiving the items');
   const ls = lines(body);
@@ -569,7 +601,7 @@ route('POST', '/stock/issue', async ({ user, body }) => {
 
 // Return unused stock from a department back into a batch
 route('POST', '/stock/return', async ({ user, body }) => {
-  need(user, 'staff');
+  needPerm(user, 'stock_issue');
   const hdr = header(body);
   const batchId = intOrNull(body.batch_id) ?? fail(400, 'Batch is required');
   const qty = posNum(body.qty, 'Quantity');
@@ -589,7 +621,7 @@ route('POST', '/stock/return', async ({ user, body }) => {
 
 // Physical count: set a batch to the counted quantity
 route('POST', '/stock/adjust', async ({ user, body }) => {
-  need(user, 'storekeeper');
+  needPerm(user, 'stock_manage');
   const hdr = header(body);
   const batchId = intOrNull(body.batch_id) ?? fail(400, 'Batch is required');
   const counted = numOrNull(body.counted_qty);
@@ -613,7 +645,7 @@ route('POST', '/stock/adjust', async ({ user, body }) => {
 
 // Write off expired / damaged stock
 route('POST', '/stock/dispose', async ({ user, body }) => {
-  need(user, 'storekeeper');
+  needPerm(user, 'stock_manage');
   const hdr = header(body);
   const batchId = intOrNull(body.batch_id) ?? fail(400, 'Batch is required');
   const qty = posNum(body.qty, 'Quantity');
@@ -635,7 +667,7 @@ route('POST', '/stock/dispose', async ({ user, body }) => {
 
 // ----- Movements ledger -----
 route('GET', '/movements', async ({ user, url }) => {
-  need(user, 'viewer');
+  needPerm(user, 'stock_view');
   const p = url.searchParams;
   const where = [];
   const params = [];
@@ -664,7 +696,7 @@ route('GET', '/movements', async ({ user, url }) => {
 
 // ----- Reports -----
 route('GET', '/reports/consumption', async ({ user, url }) => {
-  need(user, 'viewer');
+  needPerm(user, 'reports');
   const p = url.searchParams;
   const from = dateOrNull(p.get('from')) ?? fail(400, 'From date is required');
   const to = dateOrNull(p.get('to')) ?? fail(400, 'To date is required');
@@ -693,7 +725,7 @@ route('GET', '/reports/consumption', async ({ user, url }) => {
 });
 
 route('GET', '/reports/expiry', async ({ user, url }) => {
-  need(user, 'viewer');
+  needPerm(user, 'reports');
   const days = parseInt(url.searchParams.get('days') || '', 10) || (await warnDays());
   const rows = await q(
     `select b.id as batch_id, i.id as item_id, i.code, i.name, i.unit, c.name as category, b.batch_no,
@@ -708,7 +740,7 @@ route('GET', '/reports/expiry', async ({ user, url }) => {
 });
 
 route('GET', '/reports/stock', async ({ user, url }) => {
-  need(user, 'viewer');
+  needPerm(user, 'reports');
   const kind = url.searchParams.get('kind');
   const rows = await q(`${ITEM_SELECT} where i.active ${kind ? 'and c.kind = $2' : ''} order by c.kind, c.name, i.name`,
     kind ? [await warnDays(), kind] : [await warnDays()]);
@@ -720,13 +752,13 @@ function supplierFields(body) {
   return [reqStr(body.name, 'Supplier name', 200), str(body.contact, 120), str(body.phone, 40), str(body.email, 120), str(body.notes, 1000)];
 }
 route('POST', '/suppliers', async ({ user, body }) => {
-  need(user, 'storekeeper');
+  needPerm(user, 'stock_manage');
   try {
     return await q1(`insert into suppliers(name, contact, phone, email, notes) values ($1,$2,$3,$4,$5) returning id`, supplierFields(body));
   } catch (e) { if (e.code === '23505') fail(409, 'A supplier with this name already exists'); throw e; }
 });
 route('PUT', '/suppliers/:id', async ({ user, body, params }) => {
-  need(user, 'storekeeper');
+  needPerm(user, 'stock_manage');
   try {
     await q(`update suppliers set name=$2, contact=$3, phone=$4, email=$5, notes=$6, active=$7 where id=$1`,
       [intOrNull(params.id), ...supplierFields(body), body.active === undefined ? true : bool(body.active)]);
@@ -736,18 +768,18 @@ route('PUT', '/suppliers/:id', async ({ user, body, params }) => {
 
 // ----- Departments & categories (admin) -----
 route('POST', '/departments', async ({ user, body }) => {
-  need(user, 'admin');
+  needPerm(user, 'settings');
   try { return await q1(`insert into departments(name) values ($1) returning id`, [reqStr(body.name, 'Name', 120)]); }
   catch (e) { if (e.code === '23505') fail(409, 'Already exists'); throw e; }
 });
 route('PUT', '/departments/:id', async ({ user, body, params }) => {
-  need(user, 'admin');
+  needPerm(user, 'settings');
   await q(`update departments set name=$2, active=$3 where id=$1`, [intOrNull(params.id), reqStr(body.name, 'Name', 120), body.active === undefined ? true : bool(body.active)]);
   return { ok: true };
 });
 // Delete a unit only when nothing uses it, so stock history and equipment records stay correct.
 route('DELETE', '/departments/:id', async ({ user, params }) => {
-  need(user, 'admin');
+  needPerm(user, 'settings');
   const id = intOrNull(params.id);
   const u = await q1(`select (select count(*)::int from movements where department_id = $1) as tx, (select count(*)::int from assets where department_id = $1) as eq`, [id]);
   if (u.tx || u.eq) fail(409, `This unit is used in ${[u.tx && `${u.tx} transaction${u.tx === 1 ? '' : 's'}`, u.eq && `${u.eq} equipment record${u.eq === 1 ? '' : 's'}`].filter(Boolean).join(' and ')}, so it can't be deleted. Untick "Active" to hide it instead.`);
@@ -756,7 +788,7 @@ route('DELETE', '/departments/:id', async ({ user, params }) => {
   return { ok: true };
 });
 route('DELETE', '/categories/:id', async ({ user, params }) => {
-  need(user, 'admin');
+  needPerm(user, 'settings');
   const id = intOrNull(params.id);
   const u = await q1(`select (select count(*)::int from items where category_id = $1) as items, (select count(*)::int from assets where category_id = $1) as eq`, [id]);
   if (u.items || u.eq) fail(409, `This category has ${[u.items && `${u.items} stock item${u.items === 1 ? '' : 's'}`, u.eq && `${u.eq} equipment record${u.eq === 1 ? '' : 's'}`].filter(Boolean).join(' and ')}. Move them to another category first, then delete it.`);
@@ -765,13 +797,13 @@ route('DELETE', '/categories/:id', async ({ user, params }) => {
   return { ok: true };
 });
 route('POST', '/categories', async ({ user, body }) => {
-  need(user, 'admin');
+  needPerm(user, 'settings');
   if (!KIND_PREFIX[body.kind]) fail(400, 'Choose a valid type');
   try { return await q1(`insert into categories(name, kind) values ($1,$2) returning id`, [reqStr(body.name, 'Name', 120), body.kind]); }
   catch (e) { if (e.code === '23505') fail(409, 'Already exists'); throw e; }
 });
 route('PUT', '/categories/:id', async ({ user, body, params }) => {
-  need(user, 'admin');
+  needPerm(user, 'settings');
   if (!KIND_PREFIX[body.kind]) fail(400, 'Choose a valid type');
   await q(`update categories set name=$2, kind=$3 where id=$1`, [intOrNull(params.id), reqStr(body.name, 'Name', 120), body.kind]);
   return { ok: true };
@@ -779,7 +811,7 @@ route('PUT', '/categories/:id', async ({ user, body, params }) => {
 
 // ----- Settings (admin) -----
 route('PUT', '/settings', async ({ user, body }) => {
-  need(user, 'admin');
+  needPerm(user, 'settings');
   const allowed = ['center_name', 'center_address', 'expiry_warning_days'];
   for (const k of allowed) {
     if (body[k] === undefined) continue;
@@ -797,29 +829,36 @@ route('PUT', '/settings', async ({ user, body }) => {
 // ----- Users (admin) -----
 route('GET', '/users', async ({ user }) => {
   need(user, 'admin');
-  return { users: await q(`select id, username, full_name, designation, role, active, can_edit_roster, last_login_at, created_at, locked_until > now() as locked from users order by full_name`) };
+  const users = await q(`select id, username, full_name, designation, role, active, can_edit_roster, permissions, last_login_at, created_at, locked_until > now() as locked from users order by full_name`);
+  // Designations used on the duty rosters, for the account form
+  const designations = await q(`select section, designation, count(*)::int as staff from roster_staff where active group by section, designation
+                                order by case section when 'hca' then 1 when 'nurses' then 2 else 3 end, min(sort_order), designation`);
+  return { users: users.map((u) => ({ ...u, is_admin: u.role === 'admin', perms: [...permsOf(u)] })), perms: PERMS, sections: ROSTER_SECTIONS,
+    designations: designations.map((d) => ({ ...d, roster: ROSTER_SECTIONS[d.section] || d.section })) };
 });
 route('POST', '/users', async ({ user, body }) => {
   need(user, 'admin');
-  const role = ROLES.includes(body.role) ? body.role : fail(400, 'Choose a valid role');
+  const role = bool(body.is_admin) ? 'admin' : 'staff';
+  const perms = cleanPerms(body.permissions);
   checkPasswordStrength(body.password);
   const username = reqStr(body.username, 'Username', 50).toLowerCase();
   if (!/^[a-z0-9._-]{3,50}$/.test(username)) fail(400, 'Username: 3+ characters, letters, numbers, dot, dash or underscore');
   try {
     return await q1(
-      `insert into users(username, full_name, designation, role, password_hash, must_change_password, can_edit_roster) values ($1,$2,$3,$4,$5,true,$6) returning id`,
-      [username, reqStr(body.full_name, 'Full name', 120), str(body.designation, 120), role, await hashPassword(body.password), bool(body.can_edit_roster)]);
+      `insert into users(username, full_name, designation, role, password_hash, must_change_password, can_edit_roster, permissions) values ($1,$2,$3,$4,$5,true,$6,$7) returning id`,
+      [username, reqStr(body.full_name, 'Full name', 120), str(body.designation, 120), role, await hashPassword(body.password), perms.some((x) => x.startsWith('roster_edit_')), perms]);
   } catch (e) { if (e.code === '23505') fail(409, 'Username already taken'); throw e; }
 });
 route('PUT', '/users/:id', async ({ user, body, params }) => {
   need(user, 'admin');
   const id = intOrNull(params.id);
-  const role = ROLES.includes(body.role) ? body.role : fail(400, 'Choose a valid role');
+  const role = bool(body.is_admin) ? 'admin' : 'staff';
+  const perms = cleanPerms(body.permissions);
   const active = body.active === undefined ? true : bool(body.active);
   if (id === user.id && (role !== 'admin' || !active)) fail(400, 'You cannot remove your own admin access');
   await tx(async (t) => {
-    await t.q(`update users set full_name=$2, designation=$3, role=$4, active=$5, can_edit_roster=$6 where id=$1`,
-      [id, reqStr(body.full_name, 'Full name', 120), str(body.designation, 120), role, active, bool(body.can_edit_roster)]);
+    await t.q(`update users set full_name=$2, designation=$3, role=$4, active=$5, can_edit_roster=$6, permissions=$7 where id=$1`,
+      [id, reqStr(body.full_name, 'Full name', 120), str(body.designation, 120), role, active, perms.some((x) => x.startsWith('roster_edit_')), perms]);
     const admins = await t.q1(`select count(*)::int as n from users where role='admin' and active`);
     if (admins.n < 1) fail(400, 'At least one active admin is required');
     if (body.new_password) {
@@ -847,7 +886,7 @@ const ASSET_SELECT = `
     left join suppliers s on s.id = a.supplier_id`;
 
 route('GET', '/assets', async ({ user, url }) => {
-  need(user, 'viewer');
+  needPerm(user, 'equipment_view');
   const p = url.searchParams;
   const where = [];
   const params = [];
@@ -858,7 +897,7 @@ route('GET', '/assets', async ({ user, url }) => {
   return { assets: await q(`${ASSET_SELECT} ${where.length ? 'where ' + where.join(' and ') : ''} order by a.asset_tag`, params) };
 });
 route('GET', '/assets/:id', async ({ user, params }) => {
-  need(user, 'viewer');
+  needPerm(user, 'equipment_view');
   const id = intOrNull(params.id);
   const asset = await q1(`${ASSET_SELECT} where a.id = $1`, [id]);
   if (!asset) fail(404, 'Equipment not found');
@@ -877,7 +916,7 @@ function assetFields(body) {
   ];
 }
 route('POST', '/assets', async ({ user, body }) => {
-  need(user, 'storekeeper');
+  needPerm(user, 'equipment_manage');
   const f = assetFields(body);
   let tag = str(body.asset_tag, 60);
   if (!tag) {
@@ -894,7 +933,7 @@ route('POST', '/assets', async ({ user, body }) => {
   } catch (e) { if (e.code === '23505') fail(409, `Asset tag ${tag} already exists`); throw e; }
 });
 route('PUT', '/assets/:id', async ({ user, body, params }) => {
-  need(user, 'storekeeper');
+  needPerm(user, 'equipment_manage');
   const id = intOrNull(params.id);
   const f = assetFields(body);
   const tag = reqStr(body.asset_tag, 'Asset tag', 60);
@@ -918,7 +957,7 @@ route('PUT', '/assets/:id', async ({ user, body, params }) => {
   return { ok: true };
 });
 route('POST', '/assets/:id/log', async ({ user, body, params }) => {
-  need(user, 'staff');
+  needPerm(user, 'equipment_log');
   const id = intOrNull(params.id);
   const event = reqStr(body.event, 'Event', 120);
   await q(`insert into asset_logs(asset_id, event, note, user_id) values ($1,$2,$3,$4)`, [id, event, str(body.note, 2000), user.id]);
@@ -987,8 +1026,10 @@ const ROSTER_DEFAULTS = {
   },
 };
 const rosterSection = (s) => (ROSTER_SECTIONS[s] ? s : fail(404, 'Unknown roster'));
-const canEditRoster = (user) => !!user && (user.role === 'admin' || user.can_edit_roster === true);
-const needRosterEditor = (user) => { need(user, 'viewer'); if (!canEditRoster(user)) fail(403, 'You do not have permission to edit duty rosters'); };
+const canEditRoster = (user, section) => can(user, 'roster_edit_' + section);
+const canViewRoster = (user, section) => can(user, 'roster_view_' + section) || canEditRoster(user, section);
+const needRosterEditor = (user, section) => { need(user, 'viewer'); if (!canEditRoster(user, rosterSection(section))) fail(403, 'You do not have permission to edit this duty roster'); };
+const needRosterView = (user, section) => { need(user, 'viewer'); if (!canViewRoster(user, rosterSection(section))) fail(403, 'You do not have access to this duty roster'); };
 function weekStart(v) {
   const iso = /^\d{4}-\d{2}-\d{2}$/.test(v || '') ? v : todayMV();
   const d = new Date(iso + 'T00:00:00Z');
@@ -1042,10 +1083,11 @@ route('GET', '/roster-leave', async ({ user, url }) => {
 
 route('GET', '/roster', async ({ user }) => {
   need(user, 'viewer');
-  return { sections: ROSTER_SECTIONS, can_edit: canEditRoster(user) };
+  const sections = Object.fromEntries(Object.entries(ROSTER_SECTIONS).filter(([k]) => canViewRoster(user, k)));
+  return { sections, can_edit: Object.keys(sections).some((k) => canEditRoster(user, k)) };
 });
 route('GET', '/roster/:section', async ({ user, params, url }) => {
-  need(user, 'viewer');
+  needRosterView(user, params.section);
   const section = rosterSection(params.section);
   const start = weekStart(url.searchParams.get('week'));
   const end = addDaysISO(start, 6);
@@ -1063,11 +1105,11 @@ route('GET', '/roster/:section', async ({ user, params, url }) => {
     section, name: ROSTER_SECTIONS[section], week_start: start,
     days: Array.from({ length: 7 }, (_, i) => addDaysISO(start, i)),
     prev_days: Array.from({ length: 7 }, (_, i) => addDaysISO(prevStart, i)), prev_cells: prevCells,
-    config: await rosterConfig(section), staff, cells, can_edit: canEditRoster(user),
+    config: await rosterConfig(section), staff, cells, can_edit: canEditRoster(user, section),
   };
 });
 route('PUT', '/roster/:section/cell', async ({ user, params, body }) => {
-  needRosterEditor(user);
+  needRosterEditor(user, params.section);
   const section = rosterSection(params.section);
   const key = await checkRowKey(section, String(body.row_key || ''));
   const date = dateOrNull(body.date) ?? fail(400, 'Date is required');
@@ -1082,7 +1124,7 @@ route('PUT', '/roster/:section/cell', async ({ user, params, body }) => {
 });
 // Save many cells at once (auto-fill and its undo). only_empty: never overwrite a box that already has something.
 route('PUT', '/roster/:section/bulk', async ({ user, params, body }) => {
-  needRosterEditor(user);
+  needRosterEditor(user, params.section);
   const section = rosterSection(params.section);
   const list = Array.isArray(body.cells) ? body.cells : fail(400, 'Nothing to save');
   if (list.length > 1000) fail(400, 'Too many boxes at once');
@@ -1108,7 +1150,7 @@ route('PUT', '/roster/:section/bulk', async ({ user, params, body }) => {
   return { ok: true, saved };
 });
 route('PUT', '/roster/:section/row', async ({ user, params, body }) => {
-  needRosterEditor(user);
+  needRosterEditor(user, params.section);
   const section = rosterSection(params.section);
   const key = await checkRowKey(section, String(body.row_key || ''));
   const start = weekStart(body.week);
@@ -1123,7 +1165,7 @@ route('PUT', '/roster/:section/row', async ({ user, params, body }) => {
   return { ok: true };
 });
 route('POST', '/roster/:section/copy', async ({ user, params, body }) => {
-  needRosterEditor(user);
+  needRosterEditor(user, params.section);
   const section = rosterSection(params.section);
   const start = weekStart(body.week);
   const from = addDaysISO(start, -7);
@@ -1140,7 +1182,7 @@ route('POST', '/roster/:section/copy', async ({ user, params, body }) => {
   return { ok: true, copied: n };
 });
 route('POST', '/roster/:section/clear', async ({ user, params, body }) => {
-  needRosterEditor(user);
+  needRosterEditor(user, params.section);
   const section = rosterSection(params.section);
   const start = weekStart(body.week);
   await q(`delete from roster_entries where section=$1 and duty_date between $2 and $3`, [section, start, addDaysISO(start, 6)]);
@@ -1150,7 +1192,7 @@ function rosterStaffFields(body) {
   return [reqStr(body.designation, 'Designation', 120), reqStr(body.name, 'Name', 120), intOrNull(body.sort_order) ?? 0];
 }
 route('POST', '/roster/:section/staff', async ({ user, params, body }) => {
-  needRosterEditor(user);
+  needRosterEditor(user, params.section);
   const section = rosterSection(params.section);
   const [designation, name, order] = rosterStaffFields(body);
   let sort = order;
@@ -1161,7 +1203,7 @@ route('POST', '/roster/:section/staff', async ({ user, params, body }) => {
   return q1(`insert into roster_staff(section, designation, name, sort_order) values ($1,$2,$3,$4) returning id`, [section, designation, name, sort]);
 });
 route('PUT', '/roster-staff/:id', async ({ user, params, body }) => {
-  needRosterEditor(user);
+  needRosterEditor(user, (await q1(`select section from roster_staff where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Not found')).section);
   const [designation, name, order] = rosterStaffFields(body);
   const r = await q1(`update roster_staff set designation=$2, name=$3, sort_order=$4, active=$5 where id=$1 returning id`,
     [intOrNull(params.id), designation, name, order, body.active === undefined ? true : bool(body.active)]);
@@ -1169,7 +1211,7 @@ route('PUT', '/roster-staff/:id', async ({ user, params, body }) => {
   return { ok: true };
 });
 route('PUT', '/roster/:section/config', async ({ user, params, body }) => {
-  needRosterEditor(user);
+  needRosterEditor(user, params.section);
   const section = rosterSection(params.section);
   const s = (v, max) => (v == null ? '' : String(v).trim().slice(0, max));
   const extras = (Array.isArray(body.extras) ? body.extras : []).slice(0, 12).map((x, i) => ({
@@ -1252,7 +1294,7 @@ function leaveFor(staff, date, types, entries, adjs) {
   return { year: yr, balance, days };
 }
 route('GET', '/leave-balance', async ({ user, url }) => {
-  need(user, 'viewer');
+  needPerm(user, 'leave_view');
   const date = dateOrNull(url.searchParams.get('date')) || todayMV();
   const types = await leaveEntitlements();
   const staff = await q(`select id, section, designation, name, joined_date::text as joined_date from roster_staff where active
@@ -1260,10 +1302,10 @@ route('GET', '/leave-balance', async ({ user, url }) => {
   const entries = staff.length ? await leaveRows(staff, addDaysISO(date, -367), addDaysISO(date, 367)) : {};
   const adjs = staff.length ? await leaveAdjustments(staff) : {};
   const out = staff.map((s) => { const r = leaveFor(s, date, types, entries[s.id], adjs[s.id]); return { ...s, roster: ROSTER_SECTIONS[s.section] || s.section, year: r.year, balance: r.balance }; });
-  return { date, types, staff: out, can_edit: canEditRoster(user) };
+  return { date, types, staff: out, can_edit: can(user, 'leave_edit') };
 });
 route('GET', '/leave-balance/:id', async ({ user, params, url }) => {
-  need(user, 'viewer');
+  needPerm(user, 'leave_view');
   const date = dateOrNull(url.searchParams.get('date')) || todayMV();
   const s = await q1(`select id, section, designation, name, joined_date::text as joined_date from roster_staff where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Not found');
   const types = await leaveEntitlements();
@@ -1273,7 +1315,7 @@ route('GET', '/leave-balance/:id', async ({ user, params, url }) => {
 });
 // Manual adjustment: body { date, as_of, left: { AL: 12, ... }, note }. A blank figure removes that type's adjustment.
 route('PUT', '/leave-balance/:id/adjust', async ({ user, params, body }) => {
-  needRosterEditor(user);
+  needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
   const s = await q1(`select id, joined_date::text as joined_date from roster_staff where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Not found');
   const yr = leaveYear(s.joined_date, dateOrNull(body.date) || todayMV());
   const asOf = dateOrNull(body.as_of, 'Date') ?? fail(400, 'Choose the date the balance is correct up to');
@@ -1295,14 +1337,14 @@ route('PUT', '/leave-balance/:id/adjust', async ({ user, params, body }) => {
   return { ok: true };
 });
 route('PUT', '/roster-staff/:id/joined', async ({ user, params, body }) => {
-  needRosterEditor(user);
+  needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
   const joined = dateOrNull(body.joined_date, 'Joined date');
   const r = await q1(`update roster_staff set joined_date = $2 where id = $1 returning id`, [intOrNull(params.id), joined]);
   if (!r) fail(404, 'Not found');
   return { ok: true };
 });
 route('PUT', '/leave-entitlements', async ({ user, body }) => {
-  needRosterEditor(user);
+  needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
   const out = {};
   for (const t of LEAVE_BALANCE_DEFAULTS) {
     const n = Number(body?.[t.code]);
