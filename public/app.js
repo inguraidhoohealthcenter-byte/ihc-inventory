@@ -2277,13 +2277,14 @@ async function leaveDetail(id, date, canEdit) {
     <div class="leave-types" style="margin:12px 0">${r.types.map((t) => { const b = r.balance[t.code]; return html`<div class="leave-type has ${b.no_pay ? 'np' : ''}"><div class="lt-code">${t.code}</div><div class="lt-name">${t.name}</div>
       <div class="lt-n">${b.left} <span class="small muted">of ${b.entitled} left</span></div><div class="small">${b.used} used${b.no_pay ? html` · <b>${b.no_pay} no pay</b>` : ''}</div>
       ${b.adjusted ? html`<div class="small muted">Set by hand: ${b.entitled - b.adjusted.used} left on ${fmtDate(b.adjusted.as_of)}</div>` : ''}</div>`; })}</div>
-    ${canEdit && r.other ? html`<div class="bal-record"><h3 class="bal-h3" style="margin-top:0">Record leave</h3>
+    ${canEdit ? html`<div class="bal-record"><h3 class="bal-h3" style="margin-top:0">Record leave${r.other ? '' : html` <span class="small muted" style="font-weight:400">— e.g. leave longer than one roster week</span>`}</h3>
       <form id="lf" class="form-grid">
         <div><label>Type of leave *</label><select name="code" required>${r.types.map((t) => html`<option value="${t.code}">${t.code} — ${t.name}</option>`)}</select></div>
         <div><label>From *</label><input type="date" name="from" required value="${today()}"></div>
         <div><label>To</label><input type="date" name="to" value="${today()}"></div>
         <div style="align-self:end"><button class="btn primary">Record leave</button></div>
-      </form><div class="field-hint">Every day from the first to the last day is counted, the same as leave on a duty roster.</div></div>` : ''}
+      </form><div class="field-hint">${r.other ? 'Every day from the first to the last day is counted, the same as leave on a duty roster.'
+        : `Every day from the first to the last day is counted, and the leave is put on the ${r.roster} roster for those days, in every week it covers — replacing any shift already entered there.`}</div></div>` : ''}
     ${canEdit ? html`<details class="bal-adjbox" ${adj.length || r.other ? '' : raw('open')}><summary><strong>Adjust balance by hand</strong> <span class="small muted">— for leave taken before it was entered in the rosters</span></summary>
       <form id="af"><p class="small muted">Enter how many days were <b>left</b> on the date below. Leave entered in the rosters <b>after</b> that date is then deducted from these numbers; roster leave on or before it is not counted again. Leave a box empty to count only from the rosters.</p>
         <div class="form-grid">
@@ -2292,14 +2293,16 @@ async function leaveDetail(id, date, canEdit) {
           ${r.types.map((t) => { const a = r.balance[t.code].adjusted; return html`<div><label>${t.code} days left <span class="muted small">(of ${t.days})</span></label><input type="number" step="0.5" min="-366" max="366" name="${t.code}" value="${a ? t.days - a.used : ''}" placeholder="from rosters"></div>`; })}
         </div>
         <div style="margin-top:10px;display:flex;gap:8px;align-items:center"><button class="btn primary">Save adjustment</button>${adj.length ? html`<span class="small muted">Last set by ${adj[0].updated_by || '—'} on ${adj[0].updated_at}</span>` : ''}</div></form></details>` : ''}
-    ${r.days.length ? html`<h3 class="bal-h3">${r.other ? (adj.length ? 'Leave recorded after the adjustment' : 'Leave recorded') : adj.length ? 'Leave from the rosters after the adjustment' : 'Leave from the rosters'}</h3><div class="table-wrap"><table><thead><tr><th>Date</th><th>Leave</th><th class="num">Day no.</th><th></th>${canEdit && r.other ? html`<th></th>` : ''}</tr></thead><tbody>
+    ${r.days.length ? html`<h3 class="bal-h3">${r.other ? (adj.length ? 'Leave recorded after the adjustment' : 'Leave recorded') : adj.length ? 'Leave from the rosters after the adjustment' : 'Leave from the rosters'}</h3><div class="table-wrap"><table><thead><tr><th>Date</th><th>Leave</th><th class="num">Day no.</th><th></th>${canEdit ? html`<th></th>` : ''}</tr></thead><tbody>
       ${r.days.map((x) => html`<tr class="${x.no_pay ? 'bal-nprow' : ''}"><td>${fmtDate(x.date)} <span class="muted small">${new Date(x.date + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' })}</span></td>
-        <td><strong>${x.code}</strong> <span class="muted small">${r.types.find((t) => t.code === x.code).name}</span></td><td class="num">${x.count}</td><td>${x.no_pay ? html`<span class="badge bad">No pay</span>` : ''}</td>${canEdit && r.other ? html`<td><button class="btn small" data-deldate="${x.date}" aria-label="Remove leave on ${fmtDate(x.date)}">Remove</button></td>` : ''}</tr>`)}
+        <td><strong>${x.code}</strong> <span class="muted small">${r.types.find((t) => t.code === x.code).name}</span></td><td class="num">${x.count}</td><td>${x.no_pay ? html`<span class="badge bad">No pay</span>` : ''}</td>${canEdit ? html`<td><button class="btn small" data-deldate="${x.date}" aria-label="Remove leave on ${fmtDate(x.date)}">Remove</button></td>` : ''}</tr>`)}
       </tbody></table></div>` : html`<div class="empty">No leave ${r.other ? 'recorded' : 'in the rosters'} ${adj.length ? 'after the adjustment' : 'in this leave year'}.</div>`}`,
   { wide: true, foot: canEdit && r.other ? html`<button class="btn" data-a="edit" style="margin-right:auto">Edit name / designation</button><button class="btn primary" data-a="close">Close</button>` : '' });
-  if (canEdit && r.other) {
-    $('[data-a=close]', m.el).onclick = m.close;
-    $('[data-a=edit]', m.el).onclick = () => { m.close(); otherStaffForm(r); };
+  if (canEdit) {
+    if (r.other) {
+      $('[data-a=close]', m.el).onclick = m.close;
+      $('[data-a=edit]', m.el).onclick = () => { m.close(); otherStaffForm(r); };
+    }
     $('#lf', m.el).onsubmit = (e) => { e.preventDefault(); const f = e.target; busy(f.querySelector('button'), async () => {
       if (!f.reportValidity()) return;
       const res = await POST(`/leave-staff/${id}/leave`, { code: f.code.value, from: f.from.value, to: f.to.value || f.from.value });
