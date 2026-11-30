@@ -936,6 +936,7 @@ const SIGS = (a, b, c) => [
   { label: 'Checked By', name: b[0], title: b[1] },
   { label: 'Authorised By', name: c[0], title: c[1] },
 ];
+const CSO_SHCA = 'S. / Health Care Administration Officer / S. Health Care Administration Assistant';
 const DOCTOR_LEGEND = { title: 'Doctors Duty', lines: ['M - Morning (08:00 - 16:00)', 'E - Evening (16:00 - 00:00)', 'F - Friday (14:00 - 22:00)'] };
 const ROSTER_DEFAULTS = {
   hca: {
@@ -967,8 +968,20 @@ const ROSTER_DEFAULTS = {
   },
   doctors: {
     title: 'CSO DUTY ROSTER',
-    extras: [{ key: 'xoc1', label: 'ONCALL', after: '' }],
-    legend: [{ ...DOCTOR_LEGEND, title: 'CSO Duty' }],
+    // On-call rows pick a name from the group above them; break release picks a name and a shift.
+    extras: [
+      { key: 'xoc1', label: '00:00 to 08:00 (ON CALL)', after: 'Medical Officers' },
+      { key: 'xoc2', label: 'ONCALL  00:00 - 08:00', after: CSO_SHCA },
+      { key: 'xbr1', label: 'BREAK RELEASE (S.H.A.A)', after: CSO_SHCA },
+      { key: 'xbr2', label: '', after: CSO_SHCA },
+    ],
+    legend: [DOCTOR_LEGEND, { title: 'Translator/Receptionist/ASCO / Attendants', lines: ['M - Morning (08:00 - 16:00)', 'E - Evening (16:00 - 00:00)', 'N - Night (00:00 - 08:00)'] }],
+    count_rows: [
+      { code: 'M, M*', label: 'M & M* (08:00 – 16:00)' },
+      { code: 'E, E*', label: 'E & E* (16:00 – 00:00)' },
+      { code: 'F', label: 'F (14:00 – 22:00)' },
+      { code: 'N, N*', label: 'N & N* (00:00 – 08:00)' },
+    ],
     signatures: SIGS(['', ''], ['', ''], ['Aminath Nasha', 'Principal Health Care Administration Officer']),
     note: '',
   },
