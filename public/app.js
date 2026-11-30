@@ -1902,7 +1902,7 @@ PAGES.leave = async (view, { query }) => {
   const list = d.staff.filter((s) => !section || s.section === section);
   const missing = d.staff.filter((s) => !s.joined_date).length;
   const cell = (b) => html`<td class="num bal-cell ${b.no_pay ? 'bal-np' : b.left === 0 ? 'bal-zero' : ''}"><strong>${b.left}</strong><span class="muted small"> / ${b.entitled}</span>
-    <div class="small ${b.no_pay ? '' : 'muted'}">${b.used} used${b.no_pay ? html` · <b>${b.no_pay} no pay</b>` : ''}</div></td>`;
+    <div class="small ${b.no_pay ? '' : 'muted'}">${b.used} used${b.no_pay ? html` · <b>${b.no_pay} no pay</b>` : ''}</div>${b.adjusted ? html`<div class="bal-adj" title="Set by hand on ${fmtDate(b.adjusted.as_of)}">adjusted</div>` : ''}</td>`;
   view.innerHTML = html`
     <div class="page-head"><div><h1>Leave balance</h1><div class="muted small">Leave entered in the duty rosters is deducted automatically. Each leave year starts on the staff member's joining date.</div></div>
       <div class="spacer"></div>
@@ -1942,19 +1942,35 @@ PAGES.leave = async (view, { query }) => {
 };
 async function leaveDetail(id, date, canEdit) {
   const r = await GET(`/leave-balance/${id}?date=${date}`);
+  const adj = r.types.map((t) => r.balance[t.code].adjusted).filter(Boolean);
+  const asOf = adj[0]?.as_of || (today() < r.year.start ? r.year.start : today() > r.year.end ? r.year.end : today());
   const m = modal(`${r.name} — leave`, html`
     <div class="bal-head"><div><div class="small muted">${r.designation} · ${r.roster}</div>
       <div>Leave year: <strong>${balYear(r.year)}</strong>${r.year.calendar ? html` <span class="badge warn">calendar year — joining date not set</span>` : ''}</div></div>
       ${canEdit ? html`<form class="bal-join" id="jf"><label>Joined on</label><input type="date" name="joined_date" value="${r.joined_date || ''}"><button class="btn small primary">Save</button></form>` : html`<div>Joined: ${r.joined_date ? fmtDate(r.joined_date) : '—'}</div>`}</div>
     <div class="leave-types" style="margin:12px 0">${r.types.map((t) => { const b = r.balance[t.code]; return html`<div class="leave-type has ${b.no_pay ? 'np' : ''}"><div class="lt-code">${t.code}</div><div class="lt-name">${t.name}</div>
-      <div class="lt-n">${b.left} <span class="small muted">of ${b.entitled} left</span></div><div class="small">${b.used} used${b.no_pay ? html` · <b>${b.no_pay} no pay</b>` : ''}</div></div>`; })}</div>
-    ${r.days.length ? html`<div class="table-wrap"><table><thead><tr><th>Date</th><th>Leave</th><th class="num">Day no.</th><th></th></tr></thead><tbody>
+      <div class="lt-n">${b.left} <span class="small muted">of ${b.entitled} left</span></div><div class="small">${b.used} used${b.no_pay ? html` · <b>${b.no_pay} no pay</b>` : ''}</div>
+      ${b.adjusted ? html`<div class="small muted">Set by hand: ${b.entitled - b.adjusted.used} left on ${fmtDate(b.adjusted.as_of)}</div>` : ''}</div>`; })}</div>
+    ${canEdit ? html`<details class="bal-adjbox" ${adj.length ? '' : raw('open')}><summary><strong>Adjust balance by hand</strong> <span class="small muted">— for leave taken before it was entered in the rosters</span></summary>
+      <form id="af"><p class="small muted">Enter how many days were <b>left</b> on the date below. Leave entered in the rosters <b>after</b> that date is then deducted from these numbers; roster leave on or before it is not counted again. Leave a box empty to count only from the rosters.</p>
+        <div class="form-grid">
+          <div><label>Balance correct up to</label><input type="date" name="as_of" value="${asOf}" min="${r.year.start}" max="${r.year.end}" required></div>
+          <div><label>Note</label><input name="note" maxlength="300" value="${adj[0]?.note || ''}" placeholder="e.g. from the leave register"></div>
+          ${r.types.map((t) => { const a = r.balance[t.code].adjusted; return html`<div><label>${t.code} days left <span class="muted small">(of ${t.days})</span></label><input type="number" step="0.5" min="-366" max="366" name="${t.code}" value="${a ? t.days - a.used : ''}" placeholder="from rosters"></div>`; })}
+        </div>
+        <div style="margin-top:10px;display:flex;gap:8px;align-items:center"><button class="btn primary">Save adjustment</button>${adj.length ? html`<span class="small muted">Last set by ${adj[0].updated_by || '—'} on ${adj[0].updated_at}</span>` : ''}</div></form></details>` : ''}
+    ${r.days.length ? html`<h3 class="bal-h3">${adj.length ? 'Leave from the rosters after the adjustment' : 'Leave from the rosters'}</h3><div class="table-wrap"><table><thead><tr><th>Date</th><th>Leave</th><th class="num">Day no.</th><th></th></tr></thead><tbody>
       ${r.days.map((x) => html`<tr class="${x.no_pay ? 'bal-nprow' : ''}"><td>${fmtDate(x.date)} <span class="muted small">${new Date(x.date + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' })}</span></td>
         <td><strong>${x.code}</strong> <span class="muted small">${r.types.find((t) => t.code === x.code).name}</span></td><td class="num">${x.count}</td><td>${x.no_pay ? html`<span class="badge bad">No pay</span>` : ''}</td></tr>`)}
-      </tbody></table></div>` : html`<div class="empty">No leave taken in this leave year.</div>`}`, { wide: true });
+      </tbody></table></div>` : html`<div class="empty">No leave in the rosters ${adj.length ? 'after the adjustment' : 'in this leave year'}.</div>`}`, { wide: true });
   if ($('#jf', m.el)) $('#jf', m.el).onsubmit = (e) => { e.preventDefault(); busy(e.target.querySelector('button'), async () => {
     await PUT(`/roster-staff/${id}/joined`, { joined_date: e.target.joined_date.value });
     toast('Joining date saved', 'ok'); m.close(); route();
+  }); };
+  if ($('#af', m.el)) $('#af', m.el).onsubmit = (e) => { e.preventDefault(); const f = e.target; busy(f.querySelector('button'), async () => {
+    if (!f.reportValidity()) return;
+    await PUT(`/leave-balance/${id}/adjust`, { date, as_of: f.as_of.value, note: f.note.value, left: Object.fromEntries(r.types.map((t) => [t.code, f.elements[t.code].value])) });
+    toast('Leave balance adjusted', 'ok'); m.close(); route();
   }); };
 }
 
