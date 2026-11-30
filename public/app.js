@@ -1692,12 +1692,13 @@ PAGES.roster = async (view, { id, query }) => {
   // Break release rows: the group the row sits under (or everyone), then the shift, e.g. "Zidna - N".
   const pool = d.staff.filter((x) => x.active);
   // Short name: first name, or the second name when the first is a very common one (Aminath Zidna → Zidna).
-  const COMMON_FIRST = /^(aminath|fathimath|aishath|mohamed|mohammed|muhammad|ahmed)$/i;
+  const COMMON_FIRST = /^(aminath|fathimath|fathmath|aishath|mohamed|mohammed|muhammad|ahmed)$/i;
   const GENERIC = /^(ali|abdul|abdulla|abdullah|ibrahim|hassan|hussain|mohamed|ahmed|adam|easa)$/i;
-  const shortOf = (n) => { const w = n.trim().split(/\s+/); return w.length > 1 && COMMON_FIRST.test(w[0]) && !GENERIC.test(w[1]) ? w[1] : w[0]; };
+  const shortOf = (n) => { const w = n.trim().split(/\s+/); if (/^dr\.?$/i.test(w[0]) && w[1]) return 'Dr.' + w[1]; return w.length > 1 && COMMON_FIRST.test(w[0]) && !GENERIC.test(w[1]) ? w[1] : w[0]; };
   const namesOf = (people) => people.map((x) => (people.filter((y) => shortOf(y.name) === shortOf(x.name)).length > 1 ? x.name : shortOf(x.name)));
   const drivers = pool.filter((x) => /driver/i.test(x.designation));
-  const onCallNames = namesOf(drivers.length ? drivers : pool);
+  // On-call rows offer the group they sit under (e.g. Drivers, Medical Officers); otherwise the drivers, or everyone.
+  const onCallNames = (after) => { const g = pool.filter((x) => x.designation === after); return namesOf(g.length ? g : drivers.length ? drivers : pool); };
   const releaseNames = (after) => { const g = pool.filter((x) => x.designation === after); return namesOf(g.length ? g : pool.filter((x) => !/driver/i.test(x.designation))); };
   const RELEASE_SHIFTS = ['M', 'E', 'N'];
   const tdClass = (v, day) => `r-in ${rosterClass(v)} ${dayIndex(day) === 5 ? 'r-fri' : ''}`;
@@ -1726,7 +1727,7 @@ PAGES.roster = async (view, { id, query }) => {
   const moveFrom = (el, step) => { const next = cells[cells.indexOf(el) + step]; if (next) { next.focus(); next.select?.(); } };
   cells.forEach((el) => {
     if (el.tagName === 'BUTTON') {
-      const list = el.dataset.pick === 'oncall' ? onCallNames : el.dataset.pick === 'release' ? releaseNames(el.dataset.after) : null;
+      const list = el.dataset.pick === 'oncall' ? onCallNames(el.dataset.after) : el.dataset.pick === 'release' ? releaseNames(el.dataset.after) : null;
       const then = el.dataset.pick === 'release' ? RELEASE_SHIFTS : null;
       const open = (typed) => {
         el.dataset.afterNight = el.dataset.pick ? '' : shiftBase(dayBefore(d, el.dataset.k, el.dataset.d)) === 'N' ? '1' : '';
