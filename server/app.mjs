@@ -1224,18 +1224,31 @@ async function leaveRows(staffList, from, to) {
   for (const r of rows) (by[r.row_key.slice(1)] ||= []).push(r);
   return by;
 }
-function leaveFor(staff, date, types, entries) {
+// Manual adjustments of the given people: { staffId: [{ code, year_start, as_of, used, note }] }
+async function leaveAdjustments(staffList) {
+  const rows = await q(`select a.staff_id, a.code, a.year_start::text as year_start, a.as_of::text as as_of, a.used::float8 as used, a.note,
+                               to_char(a.updated_at at time zone 'Indian/Maldives', 'YYYY-MM-DD HH24:MI') as updated_at, u.full_name as updated_by
+                          from leave_adjustments a left join users u on u.id = a.updated_by where a.staff_id = any($1)`, [staffList.map((x) => x.id)]);
+  const by = {};
+  for (const r of rows) (by[r.staff_id] ||= []).push(r);
+  return by;
+}
+// Balance for one person's leave year. If a manual adjustment exists for that year, its "used" figure
+// is the starting point and only roster leave after its date is added.
+function leaveFor(staff, date, types, entries, adjs) {
   const yr = leaveYear(staff.joined_date, date);
+  const adj = Object.fromEntries((adjs || []).filter((a) => a.year_start === yr.start).map((a) => [a.code, a]));
   const rows = (entries || []).filter((r) => r.date >= yr.start && r.date <= yr.end);
-  const used = {}, days = [];
+  const used = Object.fromEntries(types.map((t) => [t.code, adj[t.code] ? adj[t.code].used : 0]));
+  const days = [];
   for (const r of rows) {
     const code = leaveCode(r.value);
     const t = types.find((x) => x.code === code);
-    if (!t) continue;
-    used[code] = (used[code] || 0) + 1;
+    if (!t || (adj[code] && r.date <= adj[code].as_of)) continue;
+    used[code] += 1;
     days.push({ date: r.date, code, value: r.value, count: used[code], no_pay: used[code] > t.days });
   }
-  const balance = Object.fromEntries(types.map((t) => [t.code, { entitled: t.days, used: used[t.code] || 0, left: Math.max(0, t.days - (used[t.code] || 0)), no_pay: Math.max(0, (used[t.code] || 0) - t.days) }]));
+  const balance = Object.fromEntries(types.map((t) => [t.code, { entitled: t.days, used: used[t.code], left: Math.max(0, t.days - used[t.code]), no_pay: Math.max(0, used[t.code] - t.days), adjusted: adj[t.code] || null }]));
   return { year: yr, balance, days };
 }
 route('GET', '/leave-balance', async ({ user, url }) => {
@@ -1245,7 +1258,8 @@ route('GET', '/leave-balance', async ({ user, url }) => {
   const staff = await q(`select id, section, designation, name, joined_date::text as joined_date from roster_staff where active
                          order by case section when 'hca' then 1 when 'nurses' then 2 else 3 end, sort_order, name`);
   const entries = staff.length ? await leaveRows(staff, addDaysISO(date, -367), addDaysISO(date, 367)) : {};
-  const out = staff.map((s) => { const r = leaveFor(s, date, types, entries[s.id]); return { ...s, roster: ROSTER_SECTIONS[s.section] || s.section, year: r.year, balance: r.balance }; });
+  const adjs = staff.length ? await leaveAdjustments(staff) : {};
+  const out = staff.map((s) => { const r = leaveFor(s, date, types, entries[s.id], adjs[s.id]); return { ...s, roster: ROSTER_SECTIONS[s.section] || s.section, year: r.year, balance: r.balance }; });
   return { date, types, staff: out, can_edit: canEditRoster(user) };
 });
 route('GET', '/leave-balance/:id', async ({ user, params, url }) => {
@@ -1254,7 +1268,31 @@ route('GET', '/leave-balance/:id', async ({ user, params, url }) => {
   const s = await q1(`select id, section, designation, name, joined_date::text as joined_date from roster_staff where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Not found');
   const types = await leaveEntitlements();
   const entries = await leaveRows([s], addDaysISO(date, -367), addDaysISO(date, 367));
-  return { ...s, roster: ROSTER_SECTIONS[s.section] || s.section, types, ...leaveFor(s, date, types, entries[s.id]) };
+  const adjs = await leaveAdjustments([s]);
+  return { ...s, roster: ROSTER_SECTIONS[s.section] || s.section, types, ...leaveFor(s, date, types, entries[s.id], adjs[s.id]) };
+});
+// Manual adjustment: body { date, as_of, left: { AL: 12, ... }, note }. A blank figure removes that type's adjustment.
+route('PUT', '/leave-balance/:id/adjust', async ({ user, params, body }) => {
+  needRosterEditor(user);
+  const s = await q1(`select id, joined_date::text as joined_date from roster_staff where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Not found');
+  const yr = leaveYear(s.joined_date, dateOrNull(body.date) || todayMV());
+  const asOf = dateOrNull(body.as_of, 'Date') ?? fail(400, 'Choose the date the balance is correct up to');
+  if (asOf < yr.start || asOf > yr.end) fail(400, `The date must be inside the leave year ${yr.start} to ${yr.end}`);
+  const types = await leaveEntitlements();
+  const note = str(body.note, 300);
+  await tx(async (t) => {
+    for (const ty of types) {
+      const raw = body.left?.[ty.code];
+      if (raw === undefined) continue;
+      if (raw === '' || raw === null) { await t.q(`delete from leave_adjustments where staff_id=$1 and code=$2 and year_start=$3`, [s.id, ty.code, yr.start]); continue; }
+      const left = Number(raw);
+      if (!Number.isFinite(left) || left < -366 || left > 366 || Math.round(left * 2) !== left * 2) fail(400, `Enter whole or half days for ${ty.name}`);
+      await t.q(`insert into leave_adjustments(staff_id, code, year_start, as_of, used, note, updated_by) values ($1,$2,$3,$4,$5,$6,$7)
+                 on conflict (staff_id, code, year_start) do update set as_of = excluded.as_of, used = excluded.used, note = excluded.note, updated_by = excluded.updated_by, updated_at = now()`,
+        [s.id, ty.code, yr.start, asOf, ty.days - left, note, user.id]);
+    }
+  });
+  return { ok: true };
 });
 route('PUT', '/roster-staff/:id/joined', async ({ user, params, body }) => {
   needRosterEditor(user);
