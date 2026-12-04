@@ -1595,8 +1595,9 @@ const shortOf = (n) => { const w = n.trim().split(/\s+/); if (/^dr\.?$/i.test(w[
 const namesOf = (people) => people.map((x) => (people.filter((y) => shortOf(y.name) === shortOf(x.name)).length > 1 ? x.name : shortOf(x.name)));
 const shiftBase = (v) => String(v || '').toUpperCase().replace(/[^A-Z]/g, '');
 const isWorkShift = (v) => { const b = shiftBase(v); return !!b && b !== 'OFF' && !LEAVE_NAMES[b]; };
-// After a Night (00:00–08:00) nobody may work Morning, Evening or the Friday shift the next day.
-const AFTER_NIGHT_BLOCKED = new Set(['M', 'E', 'F']);
+// The day off is BEFORE night duty, not after: any shift may be chosen the day after a Night.
+// (Shifts listed here would be blocked the day after a Night; empty = no block.)
+const AFTER_NIGHT_BLOCKED = new Set();
 const breaksNightRule = (before, v) => shiftBase(before) === 'N' && AFTER_NIGHT_BLOCKED.has(shiftBase(v));
 const SHIFT_WORD = { M: 'Morning', E: 'Evening', F: 'Friday shift' };
 const dayBefore = (d, k, day) => {
@@ -2002,7 +2003,7 @@ PAGES.roster = async (view, { id, query }) => {
       </div>
     </div>
     ${editing ? html`<div class="panel-body roster-tools">
-      <span class="small muted">Click a box and pick the shift — it saves by itself. Enter leave first, then use <strong>Auto-fill week</strong> — it follows the roster rules (see Roster settings). After a Night, Morning and Evening are not allowed.</span>
+      <span class="small muted">Click a box and pick the shift — it saves by itself. Enter leave first, then use <strong>Auto-fill week</strong> — it follows the roster rules (see Roster settings). The day off is before night duty, not after.</span>
       <div class="spacer" style="flex:1"></div>
       <button class="btn small primary" id="autoFill">✨ Auto-fill week</button>
       ${lastAutoFill && lastAutoFill.section === section && lastAutoFill.week === d.week_start ? html`<button class="btn small" id="undoFill">↶ Undo auto-fill</button>` : ''}
@@ -2024,7 +2025,7 @@ PAGES.roster = async (view, { id, query }) => {
       if (msg) td.title = msg; else td.removeAttribute('title');
     });
     const box = $('#ruleBox', view);
-    box.innerHTML = issues.size ? html`<div class="rule-warn"><strong>⚠ ${issues.size} rule problem${issues.size === 1 ? '' : 's'}</strong> — no Morning or Evening the day after a Night, and no Morning the day after an Evening:
+    box.innerHTML = issues.size ? html`<div class="rule-warn"><strong>⚠ ${issues.size} rule problem${issues.size === 1 ? '' : 's'}</strong> — no Morning the day after an Evening, and break release / on-call must be someone on the right shift:
       <ul>${[...issues.values()].slice(0, 8).map((m) => html`<li>${m}</li>`)}</ul>${issues.size > 8 ? html`<div class="small">…and ${issues.size - 8} more (marked in red).</div>` : ''}</div>`.s : '';
     // keep the daily duty count up to date while editing
     const dc = $('#dutyCount', view);
@@ -2200,7 +2201,7 @@ function openShiftPicker(anchor, section, onPick, typed = '', names = null, then
   const box = document.createElement('div');
   box.className = 'shift-picker';
   box.setAttribute('role', 'listbox');
-  const afterNight = !names && anchor.dataset.afterNight === '1';
+  const afterNight = !names && anchor.dataset.afterNight === '1' && AFTER_NIGHT_BLOCKED.size > 0;
   const blocked = (c) => afterNight && AFTER_NIGHT_BLOCKED.has(shiftBase(c));
   box.innerHTML = html`${afterNight ? html`<div class="sp-head">After a Night: no M / E</div>` : ''}<button type="button" class="sp-opt sp-clear" data-v="" title="Clear">–</button>${codes.map((c) => html`<button type="button" class="sp-opt ${c === current ? 'sp-cur' : ''} ${blocked(c) ? 'sp-no' : ''}" data-v="${c}" ${blocked(c) ? raw('disabled title="Not allowed the day after a Night shift"') : ''} style="background:${names ? '#ddebf7' : shiftColor(c)}">${c}</button>`)}<button type="button" class="sp-opt sp-other" data-other>Other…</button>`.s;
   document.body.appendChild(box);
