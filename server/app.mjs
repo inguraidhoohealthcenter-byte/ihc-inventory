@@ -1108,7 +1108,45 @@ route('GET', '/roster/:section', async ({ user, params, url }) => {
     days: Array.from({ length: 7 }, (_, i) => addDaysISO(start, i)),
     prev_days: Array.from({ length: 7 }, (_, i) => addDaysISO(prevStart, i)), prev_cells: prevCells,
     config: await rosterConfig(section), staff, cells, can_edit: canEditRoster(user, section),
+    holidays: (await publicHolidays()).filter((h) => h.date >= start && h.date <= addDaysISO(start, 6)),
   };
+});
+
+// ----- Maldives government public holidays (highlighted on the rosters; editable in Settings) -----
+// Islamic dates depend on the moon and are announced by the government, so check and correct them each year.
+const DEFAULT_HOLIDAYS = [
+  ['2026-01-01', "New Year's Day"], ['2026-02-05', 'Government holiday'], ['2026-02-19', 'First of Ramazan'],
+  ...['10', '11', '12', '13', '14', '15', '16', '17', '18', '19'].map((d) => [`2026-03-${d}`, 'Ramazan government holiday']),
+  ['2026-03-20', 'Eid-ul Fithr'], ['2026-03-21', 'Eid-ul Fithr holiday'], ['2026-03-22', 'Eid-ul Fithr holiday'],
+  ['2026-04-05', 'Government holiday'], ['2026-04-06', 'Government holiday'],
+  ['2026-05-01', "Workers' Day"], ['2026-05-27', 'Hajj Day'], ['2026-05-28', 'Eid-ul Al-haa'], ['2026-05-29', 'Eid-ul Al-haa holiday'], ['2026-05-30', 'Eid-ul Al-haa holiday'], ['2026-05-31', 'Eid-ul Al-haa holiday'],
+  ['2026-06-16', 'Islamic New Year'], ['2026-07-26', 'Independence Day'], ['2026-08-15', 'Qaumee Dhuvas (National Day)'],
+  ['2026-08-25', 'Mawlid al-Nabi'], ['2026-09-13', 'The Day Maldives Embraced Islam'], ['2026-11-03', 'Victory Day'],
+  ['2026-11-11', 'Republic Day'], ['2026-11-12', 'Republic Day holiday'],
+  ['2027-01-01', "New Year's Day"], ['2027-02-09', 'First of Ramazan'], ['2027-03-09', 'Eid-ul Fithr'], ['2027-03-10', 'Eid-ul Fithr holiday'], ['2027-03-11', 'Eid-ul Fithr holiday'],
+  ['2027-05-01', "Workers' Day"], ['2027-05-15', 'Hajj Day'], ['2027-05-16', 'Eid-ul Al-haa'], ['2027-05-17', 'Eid-ul Al-haa holiday'], ['2027-05-18', 'Eid-ul Al-haa holiday'], ['2027-05-19', 'Eid-ul Al-haa holiday'],
+  ['2027-06-06', 'Islamic New Year'], ['2027-07-26', 'Independence Day'], ['2027-08-04', 'Qaumee Dhuvas (National Day)'],
+  ['2027-08-15', 'Mawlid al-Nabi'], ['2027-09-03', 'The Day Maldives Embraced Islam'], ['2027-11-03', 'Victory Day'], ['2027-11-11', 'Republic Day'],
+].map(([date, name]) => ({ date, name }));
+async function publicHolidays() {
+  const r = await q1(`select value from settings where key = 'public_holidays'`);
+  if (!r) return DEFAULT_HOLIDAYS;
+  try { const v = JSON.parse(r.value); return Array.isArray(v) ? v : DEFAULT_HOLIDAYS; } catch { return DEFAULT_HOLIDAYS; }
+}
+route('GET', '/holidays', async ({ user }) => {
+  need(user, 'viewer');
+  return { holidays: (await publicHolidays()).sort((a, b) => a.date.localeCompare(b.date)) };
+});
+route('PUT', '/holidays', async ({ user, body }) => {
+  needPerm(user, 'settings');
+  const list = (Array.isArray(body.holidays) ? body.holidays : []).slice(0, 500).map((h) => ({
+    date: dateOrNull(h?.date, 'Date') ?? fail(400, 'Every holiday needs a date'),
+    name: reqStr(h?.name, 'Holiday name', 80),
+  }));
+  const seen = new Set();
+  const clean = list.filter((h) => !seen.has(h.date) && seen.add(h.date)).sort((a, b) => a.date.localeCompare(b.date));
+  await q(`insert into settings(key, value) values ('public_holidays', $1) on conflict (key) do update set value = excluded.value`, [JSON.stringify(clean)]);
+  return { holidays: clean };
 });
 route('PUT', '/roster/:section/cell', async ({ user, params, body }) => {
   needRosterEditor(user, params.section);
@@ -1226,7 +1264,9 @@ route('PUT', '/roster/:section/config', async ({ user, params, body }) => {
   const legend = (Array.isArray(body.legend) ? body.legend : []).slice(0, 6).map((b) => ({
     title: s(b?.title, 80), lines: (Array.isArray(b?.lines) ? b.lines : []).map((l) => s(l, 80)).filter(Boolean).slice(0, 10),
   })).filter((b) => b.title || b.lines.length);
-  const sigs = (Array.isArray(body.signatures) ? body.signatures : []).slice(0, 3).map((g) => ({ label: s(g?.label, 40), name: s(g?.name, 80), title: s(g?.title, 120) }));
+  // signature picture: a small JPEG (data URL) made in the browser; anything else is dropped
+  const sigImage = (v) => (typeof v === 'string' && v.length <= 200000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(v) ? v : '');
+  const sigs = (Array.isArray(body.signatures) ? body.signatures : []).slice(0, 3).map((g) => ({ label: s(g?.label, 40), name: s(g?.name, 80), title: s(g?.title, 120), image: sigImage(g?.image) }));
   // Duty Count rows: [{ code, label }]. Kept as they are when the request does not send them.
   const countRows = body.count_rows === undefined ? (await rosterConfig(section)).count_rows
     : Array.isArray(body.count_rows) ? body.count_rows.slice(0, 20).map((x) => ({ code: s(x?.code, 40), label: s(x?.label, 80) })).filter((x) => x.code) : undefined;
