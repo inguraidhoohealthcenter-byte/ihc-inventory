@@ -1250,7 +1250,9 @@ PAGES.settings = async (view) => {
         <div class="table-wrap"><table><tbody>${meta.departments.map((d) => html`<tr class="clickable" data-did="${d.id}"><td>${d.name}</td><td>${d.active ? '' : html`<span class="badge">Inactive</span>`}</td></tr>`)}</tbody></table></div></div>
       <div class="panel"><div class="panel-head"><h2>Item categories</h2><span class="spacer"></span><button class="btn small" id="addcat">+ Add</button></div>
         <div class="table-wrap"><table><tbody>${meta.categories.map((c) => html`<tr class="clickable" data-cid="${c.id}"><td>${c.name}</td><td class="small muted">${KINDS[c.kind]}</td></tr>`)}</tbody></table></div></div>
-    </div>`.s;
+    </div>
+    <div class="panel" style="margin-top:16px" id="holPanel"></div>`.s;
+  holidaysPanel($('#holPanel', view));
   $('#sf').onsubmit = (e) => { e.preventDefault(); busy($('button', e.target), async () => { await PUT('/settings', formData(e.target)); await loadMeta(true); toast('Settings saved', 'ok'); renderShell(); route(); }); };
   if (users) {
     $('#adduser').onclick = () => userForm(null, ua);
@@ -1281,6 +1283,33 @@ PAGES.settings = async (view) => {
   $$('[data-did]', view).forEach((tr) => tr.onclick = () => simple('departments', meta.departments.find((d) => String(d.id) === tr.dataset.did)));
   $$('[data-cid]', view).forEach((tr) => tr.onclick = () => simple('categories', meta.categories.find((d) => String(d.id) === tr.dataset.cid)));
 };
+
+// Settings → Maldives government public holidays (shown in pink on the duty rosters)
+async function holidaysPanel(box) {
+  const { holidays } = await GET('/holidays');
+  const years = [...new Set(holidays.map((h) => h.date.slice(0, 4)))];
+  let year = years.includes(today().slice(0, 4)) ? today().slice(0, 4) : years[years.length - 1] || today().slice(0, 4);
+  const save = async (list) => { await PUT('/holidays', { holidays: list }); toast('Public holidays saved', 'ok'); holidaysPanel(box); };
+  const draw = () => {
+    const list = holidays.filter((h) => h.date.startsWith(year));
+    box.innerHTML = html`<div class="panel-head"><h2>Public holidays</h2><span class="spacer"></span>
+        <select id="holYear" aria-label="Year">${[...new Set([...years, today().slice(0, 4), String(+today().slice(0, 4) + 1)])].sort().map((y) => html`<option ${y === year ? raw('selected') : ''}>${y}</option>`)}</select></div>
+      <div class="panel-body">
+        <p class="small muted">Maldives government holidays, shown in pink on the duty rosters and in the roster PDF / Excel. Islamic holidays depend on the moon — correct the dates when the government announces them, and add any extra government holidays.</p>
+        <form id="holAdd" class="hol-add"><input type="date" name="date" required aria-label="Date"><input name="name" required maxlength="80" placeholder="Holiday name, e.g. Eid-ul Fithr"><button class="btn primary">+ Add</button></form>
+        <div class="table-wrap"><table><thead><tr><th>Date</th><th>Day</th><th>Holiday</th><th></th></tr></thead><tbody>
+        ${list.length ? list.map((h) => html`<tr><td class="nowrap">${fmtDate(h.date)}</td><td>${DOW[dayIndex(h.date)]}</td><td>${h.name}</td><td><button class="btn small" data-hdel="${h.date}" aria-label="Remove ${h.name}">Remove</button></td></tr>`)
+          : html`<tr><td colspan="4" class="empty">No holidays entered for ${year}.</td></tr>`}
+        </tbody></table></div></div>`.s;
+    $('#holYear', box).onchange = (e) => { year = e.target.value; draw(); };
+    $('#holAdd', box).onsubmit = (e) => { e.preventDefault(); const f = e.target; busy($('button', f), async () => {
+      if (holidays.some((h) => h.date === f.date.value) && !(await confirmBox('Replace holiday', `${fmtDate(f.date.value)} already has a holiday. Replace it?`, 'Replace'))) return;
+      await save([...holidays.filter((h) => h.date !== f.date.value), { date: f.date.value, name: f.name.value.trim() }]);
+    }); };
+    $$('[data-hdel]', box).forEach((b) => b.onclick = () => busy(b, () => save(holidays.filter((h) => h.date !== b.dataset.hdel))));
+  };
+  draw();
+}
 
 // One line describing an account's access, for the staff accounts table
 function accessSummary(u, sections) {
@@ -1505,6 +1534,9 @@ function countRowModal(section, d, idx) {
   if (idx != null) $('[data-a=del]', m.el).onclick = (e) => busy(e.target, async () => { defs.splice(idx, 1); await save(defs); });
 }
 
+// Public holiday on this day (from Settings → Public holidays), or null
+const holidayOf = (d, day) => (d.holidays || []).find((h) => h.date === day) || null;
+
 function rosterSheet(d, edit) {
   const rows = rosterRows(d);
   const c = d.config;
@@ -1517,8 +1549,8 @@ function rosterSheet(d, edit) {
     <div class="roster-period">Period: ${longDate(d.days[0])} to ${longDate(d.days[6])}</div>
     <div class="table-wrap"><table class="roster ${edit ? 'editing' : ''}">
       <thead><tr><th rowspan="2" class="r-des">Designation</th><th rowspan="2" class="r-name">Name</th>
-        ${d.days.map((day) => html`<th class="${dayIndex(day) === 5 ? 'r-fri-h' : ''}">${rosterHeadDate(day)}</th>`)}</tr>
-        <tr>${d.days.map((day) => html`<th class="${dayIndex(day) === 5 ? 'r-fri-h' : ''}">${DOW[dayIndex(day)]}</th>`)}</tr></thead>
+        ${d.days.map((day) => html`<th class="${dayIndex(day) === 5 ? 'r-fri-h' : ''} ${holidayOf(d, day) ? 'r-hol-h' : ''}" title="${holidayOf(d, day)?.name || ''}">${rosterHeadDate(day)}</th>`)}</tr>
+        <tr>${d.days.map((day) => html`<th class="${dayIndex(day) === 5 ? 'r-fri-h' : ''} ${holidayOf(d, day) ? 'r-hol-h' : ''}" title="${holidayOf(d, day)?.name || ''}">${DOW[dayIndex(day)]}</th>`)}</tr></thead>
       <tbody>${rows.length ? rows.map((r) => html`<tr class="${r.kind === 'extra' ? 'r-extra' : ''} ${r.oncall ? 'r-ocrow' : ''}">
         ${r.kind === 'staff'
           ? html`${r.groupStart ? html`<td rowspan="${r.groupSize}" class="r-des">${r.designation}</td>` : ''}
@@ -1533,8 +1565,9 @@ function rosterSheet(d, edit) {
       <tbody id="dutyCount">${countRowsHtml(d, edit)}</tbody>
     </table></div>
     <datalist id="rcodes">${ROSTER_CODES.map((x) => html`<option value="${x}">`)}</datalist>
+    ${(d.holidays || []).length ? html`<div class="roster-hol"><span class="r-hol-key"></span> Public holiday${d.holidays.length === 1 ? '' : 's'}: ${d.holidays.map((h) => `${DOW[dayIndex(h.date)]} ${fmtDate(h.date)} – ${h.name}`).join(' · ')}</div>` : ''}
     ${c.note ? html`<div class="roster-note">${c.note}</div>` : ''}
-    <div class="roster-sigs">${c.signatures.map((g) => html`<div><div class="sig-line"></div><strong>${g.label}${g.label ? ':' : ''}</strong><div>${g.name}</div><div class="small">${g.title}</div></div>`)}</div>
+    <div class="roster-sigs">${c.signatures.map((g) => html`<div>${g.image ? html`<img class="sig-img" src="${g.image}" alt="Signature of ${g.name || g.label}">` : html`<div class="sig-space"></div>`}<div class="sig-line"></div><strong>${g.label}${g.label ? ':' : ''}</strong><div>${g.name}</div><div class="small">${g.title}</div></div>`)}</div>
   </div>`;
 }
 
@@ -1545,7 +1578,7 @@ function rosterModel(d) {
   const add = (r, c, text, k, rs = 1, cs = 1) => cells.push({ r, c, rs, cs, text: String(text ?? ''), k });
   add(0, 0, 'Designation', 'h', 2); add(0, 1, 'Name', 'h', 2);
   d.days.forEach((day, i) => {
-    const k = dayIndex(day) === 5 ? 'hf' : 'h';
+    const k = holidayOf(d, day) ? 'hh' : dayIndex(day) === 5 ? 'hf' : 'h';
     add(0, 2 + i, rosterHeadDate(day), k); add(1, 2 + i, DOW[dayIndex(day)], k);
   });
   rows.forEach((r, ri) => {
@@ -1580,7 +1613,9 @@ function rosterModel(d) {
   return {
     org: [(S.settings.center_name || '').toUpperCase(), (S.settings.center_address || '').toUpperCase()],
     title: d.config.title, period: `Period: ${longDate(d.days[0])} to ${longDate(d.days[6])}`,
-    nrows: rows.length + 2 + counts.length, cells, legend: [], note: d.config.note, sigs: d.config.signatures,
+    nrows: rows.length + 2 + counts.length, cells, legend: [],
+    note: [(d.holidays || []).length ? 'Public holiday' + (d.holidays.length === 1 ? '' : 's') + ': ' + d.holidays.map((h) => `${DOW[dayIndex(h.date)]} ${fmtDate(h.date)} – ${h.name}`).join(' · ') : '', d.config.note].filter(Boolean).join('   |   '),
+    sigs: d.config.signatures,
   };
 }
 const rosterFile = (d, ext) => `ihc-roster-${d.section === 'doctors' ? 'cso' : d.section}-${d.week_start}.${ext}`;
@@ -1606,6 +1641,7 @@ const dayBefore = (d, k, day) => {
 };
 function rosterRuleIssues(d) {
   const out = new Map(); // 'rowkey|day' -> message
+  if (!ROSTER_RULES_ENABLED) return out;
   for (const s of d.staff) {
     const k = 's' + s.id;
     const rule = ruleFor(d.section, s.designation);
@@ -1713,6 +1749,9 @@ function genericFillGroup(d, g, ps, fills, gaps, notes, weekNo) {
 //   noMAfterE: nobody works Morning the day after an Evening
 //   releases: break release rows — who releases whose break, e.g. { shift: 'N', by: 'E' } = an Evening staff releases the Night break
 //   oncall: the 00:00 – 08:00 on-call row under the group is the person on this shift that day
+// Roster rules are switched off: the rosters are made by hand (no Auto-fill, no rule warnings).
+// Set to true to bring back Auto-fill, Night order and the rule checks below.
+const ROSTER_RULES_ENABLED = false;
 const DEFAULT_NIGHT_ORDER = 'Jazuly, Nazfa, Shahudha, Mariyam, Zidna, Amaal';
 const ROSTER_RULES = {
   hca: [
@@ -2003,14 +2042,14 @@ PAGES.roster = async (view, { id, query }) => {
       </div>
     </div>
     ${editing ? html`<div class="panel-body roster-tools">
-      <span class="small muted">Click a box and pick the shift — it saves by itself. Enter leave first, then use <strong>Auto-fill week</strong> — it follows the roster rules (see Roster settings). The day off is before night duty, not after.</span>
+      <span class="small muted">Click a box and pick the shift — it saves by itself. Use <strong>Copy last week</strong> to start from last week, or <strong>Clear week</strong> to start again. Public holidays are shown in pink.</span>
       <div class="spacer" style="flex:1"></div>
-      <button class="btn small primary" id="autoFill">✨ Auto-fill week</button>
-      ${lastAutoFill && lastAutoFill.section === section && lastAutoFill.week === d.week_start ? html`<button class="btn small" id="undoFill">↶ Undo auto-fill</button>` : ''}
+      ${ROSTER_RULES_ENABLED ? html`<button class="btn small primary" id="autoFill">✨ Auto-fill week</button>` : ''}
+      ${ROSTER_RULES_ENABLED && lastAutoFill && lastAutoFill.section === section && lastAutoFill.week === d.week_start ? html`<button class="btn small" id="undoFill">↶ Undo auto-fill</button>` : ''}
       <button class="btn small" id="copyPrev">Copy last week</button>
       <button class="btn small danger" id="clearWk">🗑 Clear week</button>
       <button class="btn small" id="staffBtn">Staff list</button>
-      ${(ROSTER_RULES[section] || []).some((r) => r.nights === 'pairs') ? html`<button class="btn small" id="nightBtn">☾ Night order</button>` : ''}
+      ${ROSTER_RULES_ENABLED && (ROSTER_RULES[section] || []).some((r) => r.nights === 'pairs') ? html`<button class="btn small" id="nightBtn">☾ Night order</button>` : ''}
       <button class="btn small" id="cfgBtn">Roster settings</button>
     </div>` : ''}</div>
     <div id="ruleBox" class="no-print"></div>
@@ -2067,7 +2106,7 @@ PAGES.roster = async (view, { id, query }) => {
       refreshRules();
       if (k.startsWith('s')) {
         leaveToast(k.slice(1), day, r.value);
-        const bad = ruleExtraChecks(d).filter((c) => c.day === day && c.problem && c.problem.startsWith((d.staff.find((s) => 's' + s.id === k) || {}).name + ' '));
+        const bad = !ROSTER_RULES_ENABLED ? [] : ruleExtraChecks(d).filter((c) => c.day === day && c.problem && c.problem.startsWith((d.staff.find((s) => 's' + s.id === k) || {}).name + ' '));
         if (bad.length && (isLeave(r.value) || shiftBase(r.value) === 'OFF')) {
           for (const c of bad) { await PUT(`/roster/${section}/cell`, { row_key: c.key, date: day, value: '' }); (d.cells[c.key] ||= {})[day] = ''; }
           toast(`${(d.staff.find((s) => 's' + s.id === k) || {}).name} taken out of ${bad.length} break release / on-call box${bad.length === 1 ? '' : 'es'} that day`, 'ok');
@@ -2125,7 +2164,7 @@ PAGES.roster = async (view, { id, query }) => {
     if (row) return countRowModal(section, d, Number(row.dataset.crow));
     if (e.target.closest('[data-cadd]')) countRowModal(section, d, null);
   });
-  $('#autoFill', view).onclick = async (e) => {
+  if ($('#autoFill', view)) $('#autoFill', view).onclick = async (e) => {
     const rules = rosterRulesText(section, d);
     if (!(await confirmBox('Auto-fill this week',
       (rules.length ? `Fills the empty boxes of this week by these rules: ${rules.join(' ')} ` : '')
@@ -2468,6 +2507,42 @@ function nightOrderModal(section, d) {
   });
 }
 
+// A photo or scan of a signature -> small JPEG data URL (white background, ink darkened, trimmed)
+function signatureJpeg(file) {
+  return new Promise((resolve, reject) => {
+    if (!/^image\//.test(file.type)) { reject(new Error('Choose a picture file (photo or scan of the signature)')); return; }
+    const img = new Image();
+    img.onload = () => {
+      const max = 900, k = Math.min(1, max / Math.max(img.width, img.height));
+      const w = Math.round(img.width * k), h = Math.round(img.height * k);
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
+      const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, w, h); x.drawImage(img, 0, 0, w, h);
+      // paper -> white, ink kept; find the ink to trim the edges
+      const px = x.getImageData(0, 0, w, h), a = px.data;
+      let x0 = w, y0 = h, x1 = -1, y1 = -1;
+      for (let p = 0, n = 0; p < a.length; p += 4, n++) {
+        const lum = 0.299 * a[p] + 0.587 * a[p + 1] + 0.114 * a[p + 2];
+        if (lum > 175) { a[p] = a[p + 1] = a[p + 2] = 255; continue; }
+        const cx = n % w, cy = (n / w) | 0;
+        if (cx < x0) x0 = cx; if (cx > x1) x1 = cx; if (cy < y0) y0 = cy; if (cy > y1) y1 = cy;
+      }
+      x.putImageData(px, 0, 0);
+      if (x1 < 0) { reject(new Error('No signature found in that picture — try a clearer photo on white paper')); return; }
+      const pad = 8; x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(w - 1, x1 + pad); y1 = Math.min(h - 1, y1 + pad);
+      const tw = x1 - x0 + 1, th = y1 - y0 + 1, s = Math.min(1, 360 / tw, 140 / th);
+      const o = document.createElement('canvas'); o.width = Math.max(1, Math.round(tw * s)); o.height = Math.max(1, Math.round(th * s));
+      const ox = o.getContext('2d'); ox.fillStyle = '#fff'; ox.fillRect(0, 0, o.width, o.height);
+      ox.drawImage(c, x0, y0, tw, th, 0, 0, o.width, o.height);
+      resolve(o.toDataURL('image/jpeg', 0.9));
+    };
+    img.onerror = () => reject(new Error('Could not open that picture'));
+    const fr = new FileReader();
+    fr.onload = () => { img.src = fr.result; };
+    fr.onerror = () => reject(new Error('Could not read that picture'));
+    fr.readAsDataURL(file);
+  });
+}
+
 function rosterConfigModal(section, d) {
   const c = d.config;
   const groups = [...new Set(d.staff.map((s) => s.designation))];
@@ -2477,7 +2552,7 @@ function rosterConfigModal(section, d) {
     <td><button class="btn small" data-del>Remove</button></td></tr>`;
   const m = modal(`Roster settings — ${ROSTERS[section]}`, html`<form class="form-grid">
     <div style="grid-column:1/-1"><label>Roster title</label><input name="rtitle" value="${c.title}" maxlength="120"></div>
-    ${rosterRulesText(section, d).length ? html`<div style="grid-column:1/-1"><label>Auto-fill rules</label><ul class="small rules-list">${rosterRulesText(section, d).map((t) => html`<li>${t}</li>`)}</ul></div>` : ''}
+    ${ROSTER_RULES_ENABLED && rosterRulesText(section, d).length ? html`<div style="grid-column:1/-1"><label>Auto-fill rules</label><ul class="small rules-list">${rosterRulesText(section, d).map((t) => html`<li>${t}</li>`)}</ul></div>` : ''}
 
     <div style="grid-column:1/-1"><label>Extra rows (break release, on-call…)</label>
       <div class="table-wrap"><table class="staff-edit" id="xrows"><tbody>${c.extras.map(extraRow)}</tbody></table></div>
@@ -2487,10 +2562,31 @@ function rosterConfigModal(section, d) {
       <div class="field-hint">One line per shift, like “M - 08:00 - 16:00” or “M* - 08:00 - 20:00”. Lines starting with # are headings and are ignored.</div></div>
     <div style="grid-column:1/-1"><label>Note under the roster (optional)</label><input name="rnote" value="${c.note || ''}" maxlength="500" placeholder="e.g. * = extended duty, © = compensatory off"></div>
     ${c.signatures.map((g, i) => html`<div style="grid-column:1/-1" class="sig-edit"><label>Signature ${i + 1}</label>
-      <div class="sig-fields"><input data-sig="${i}" name="label" value="${g.label}" placeholder="Prepared By"><input data-sig="${i}" name="name" value="${g.name}" placeholder="Name"><input data-sig="${i}" name="title" value="${g.title}" placeholder="Job title"></div></div>`)}
+      <div class="sig-fields"><input data-sig="${i}" name="label" value="${g.label}" placeholder="Prepared By"><input data-sig="${i}" name="name" value="${g.name}" placeholder="Name"><input data-sig="${i}" name="title" value="${g.title}" placeholder="Job title"></div>
+      <div class="sig-upload"><input type="hidden" data-sig="${i}" name="image" value="${g.image || ''}">
+        <img class="sig-prev ${g.image ? '' : 'hidden'}" data-prev="${i}" src="${g.image || ''}" alt="Signature ${i + 1}">
+        <label class="btn small">${g.image ? 'Change signature' : '✍ Upload signature'}<input type="file" accept="image/*" data-sigfile="${i}" class="visually-hidden"></label>
+        <button type="button" class="btn small ${g.image ? '' : 'hidden'}" data-sigdel="${i}">Remove</button>
+        <span class="small muted">Shown above the line in the PDF and Excel downloads.</span></div></div>`)}
   </form>`, { wide: true, foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save settings</button>` });
   const wire = () => $$('[data-del]', m.el).forEach((b) => b.onclick = () => b.closest('tr').remove());
   wire();
+  // Signature pictures: shrunk in the browser to a small JPEG on white
+  $$('[data-sigfile]', m.el).forEach((inp) => inp.onchange = async () => {
+    const i = inp.dataset.sigfile, file = inp.files[0];
+    if (!file) return;
+    try {
+      const url = await signatureJpeg(file);
+      $(`[data-sig="${i}"][name=image]`, m.el).value = url;
+      const prev = $(`[data-prev="${i}"]`, m.el); prev.src = url; prev.classList.remove('hidden');
+      $(`[data-sigdel="${i}"]`, m.el).classList.remove('hidden');
+    } catch (err) { toast(err.message, 'error'); }
+  });
+  $$('[data-sigdel]', m.el).forEach((b) => b.onclick = () => {
+    const i = b.dataset.sigdel;
+    $(`[data-sig="${i}"][name=image]`, m.el).value = '';
+    $(`[data-prev="${i}"]`, m.el).classList.add('hidden'); b.classList.add('hidden');
+  });
   $('form', m.el).addEventListener('submit', (e) => e.preventDefault());
   $('#addX', m.el).onclick = () => { $('#xrows tbody', m.el).insertAdjacentHTML('beforeend', extraRow({ label: '', after: '' }).s); wire(); };
   $('[data-a=c]', m.el).onclick = m.close;

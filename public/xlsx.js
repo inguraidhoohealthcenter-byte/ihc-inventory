@@ -87,36 +87,49 @@ export const logoReady = typeof fetch === 'function' && typeof location !== 'und
   }).catch(() => {})
   : Promise.resolve();
 export const getLogo = () => LOGO;
-// Excel parts for the emblem: a picture anchored at a cell, `heightPx` tall, pushed right by `colOffPx`.
+// Excel pictures: each { bytes (JPEG), w, h (px), col, row, colOffPx, rowOffPx, name } anchored at a cell.
 const EMU = 9525;
-export function logoParts({ col, row = 0, colOffPx = 0, rowOffPx = 0, heightPx = 50 }) {
-  if (!LOGO) return null;
-  const h = heightPx, w = Math.round(heightPx * LOGO.w / LOGO.h);
-  const cx = w * EMU, cy = h * EMU;
+export { jpegSize };
+export function picturesParts(list) {
+  const pics = list.filter(Boolean);
+  if (!pics.length) return null;
+  const anchor = (p, i) => `<xdr:oneCellAnchor><xdr:from><xdr:col>${p.col}</xdr:col><xdr:colOff>${Math.max(0, Math.round(p.colOffPx || 0)) * EMU}</xdr:colOff><xdr:row>${p.row || 0}</xdr:row><xdr:rowOff>${Math.max(0, Math.round(p.rowOffPx || 0)) * EMU}</xdr:rowOff></xdr:from><xdr:ext cx="${p.w * EMU}" cy="${p.h * EMU}"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${i + 2}" name="${xmlEsc(p.name || 'Picture ' + (i + 1))}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId${i + 1}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${p.w * EMU}" cy="${p.h * EMU}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>`;
   return {
-    width: w,
     contentTypes: '<Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>',
     sheetTag: '<drawing r:id="rIdLogo"/>',
     files: [
-      { name: 'xl/media/image1.jpeg', data: LOGO.bytes },
+      ...pics.map((p, i) => ({ name: `xl/media/image${i + 1}.jpeg`, data: p.bytes })),
       { name: 'xl/worksheets/_rels/sheet1.xml.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdLogo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>` },
       { name: 'xl/drawings/_rels/drawing1.xml.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.jpeg"/></Relationships>` },
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${pics.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image${i + 1}.jpeg"/>`).join('')}</Relationships>` },
       { name: 'xl/drawings/drawing1.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:oneCellAnchor><xdr:from><xdr:col>${col}</xdr:col><xdr:colOff>${Math.max(0, Math.round(colOffPx)) * EMU}</xdr:colOff><xdr:row>${row}</xdr:row><xdr:rowOff>${Math.round(rowOffPx) * EMU}</xdr:rowOff></xdr:from><xdr:ext cx="${cx}" cy="${cy}"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Emblem"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>` },
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${pics.map(anchor).join('')}</xdr:wsDr>` },
     ],
   };
 }
+const logoPic = ({ col, row = 0, colOffPx = 0, rowOffPx = 0, heightPx = 50 }) => (LOGO
+  ? { bytes: LOGO.bytes, w: Math.round(heightPx * LOGO.w / LOGO.h), h: heightPx, col, row, colOffPx, rowOffPx, name: 'Logos' } : null);
+export function logoParts(o) { const p = logoPic(o); return p ? { ...picturesParts([p]), width: p.w } : null; }
 // Column width in characters -> pixels (Calibri 11, as Excel does it)
 export const colPx = (chars) => Math.floor(chars * 7 + 5);
+// A picture `w` px wide placed `offPx` from the left of column `col` (moving into later columns if needed)
+export function placeAt(widths, col, offPx) {
+  let c = col, off = Math.max(0, offPx);
+  while (c < widths.length - 1 && off >= colPx(widths[c])) { off -= colPx(widths[c]); c++; }
+  return { col: c, colOffPx: off };
+}
 // The logos right-aligned against the right edge of column `lastCol`, spreading left over earlier columns if needed.
-export function logoAtRight(widths, lastCol, heightPx, rowOffPx = 0) {
-  const first = logoParts({ col: lastCol, heightPx });
-  if (!first) return null;
-  let col = lastCol, room = colPx(widths[lastCol]) - first.width - 4;
-  while (room < 0 && col > 0) { col--; room += colPx(widths[col]); }
-  return logoParts({ col, heightPx, colOffPx: Math.max(0, room), rowOffPx });
+// `extra` pictures (e.g. signatures) go into the same drawing.
+export function logoAtRight(widths, lastCol, heightPx, rowOffPx = 0, extra = []) {
+  const first = logoPic({ col: lastCol, heightPx });
+  let logo = null;
+  if (first) {
+    let col = lastCol, room = colPx(widths[lastCol]) - first.w - 4;
+    while (room < 0 && col > 0) { col--; room += colPx(widths[col]); }
+    logo = logoPic({ col, heightPx, colOffPx: Math.max(0, room), rowOffPx });
+  }
+  return picturesParts([logo, ...extra]);
 }
 
 // ---------- Styles ----------

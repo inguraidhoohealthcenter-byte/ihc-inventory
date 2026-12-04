@@ -10,15 +10,28 @@
 // oc on-call text, x extra-row cell, xoc extra on-call cell, xl extra-row label,
 // cl duty-count label, cc duty-count shift name, cn duty-count number, ct duty-count total.
 
-import { zip, xmlEsc, colName, logoReady, getLogo, logoAtRight } from './xlsx.js';
+import { zip, xmlEsc, colName, logoReady, getLogo, logoAtRight, jpegSize, placeAt, colPx } from './xlsx.js';
+
+// Signature picture (JPEG data URL from Roster settings) -> { bytes, w, h }
+function sigImage(g) {
+  if (!g || typeof g.image !== 'string' || !g.image.startsWith('data:image/jpeg;base64,')) return null;
+  try {
+    const raw = atob(g.image.split(',')[1]);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    const size = jpegSize(bytes);
+    return size ? { bytes, ...size } : null;
+  } catch { return null; }
+}
 
 const COLORS = {
+  hol: 'FFC7CE',
   green: 'A9D18E', off: 'F8CBAD', leave: 'FFF2CC', extra: 'E7E6E6', fri: 'F1F1F1',
   red: 'C0392B', darkGreen: '2E6B2E', text: '111111', border: '555555', count: 'DDEBF7', countDark: 'BDD7EE',
 };
-const FILL = { h: 'green', hf: 'green', cf: 'fri', off: 'off', leave: 'leave', x: 'extra', xoc: 'extra', xl: 'extra', cl: 'count', cc: 'count', cn: 'count', ct: 'countDark' };
-const TEXT = { hf: 'red', oc: 'red', xoc: 'red', xl: 'red', x: 'darkGreen' };
-const BOLD = new Set(['h', 'hf', 'leave', 'oc', 'xl', 'cl', 'cc', 'ct']);
+const FILL = { h: 'green', hf: 'green', hh: 'hol', cf: 'fri', off: 'off', leave: 'leave', x: 'extra', xoc: 'extra', xl: 'extra', cl: 'count', cc: 'count', cn: 'count', ct: 'countDark' };
+const TEXT = { hf: 'red', hh: 'red', oc: 'red', xoc: 'red', xl: 'red', x: 'darkGreen' };
+const BOLD = new Set(['h', 'hf', 'hh', 'leave', 'oc', 'xl', 'cl', 'cc', 'ct']);
 
 function download(blob, filename) {
   const a = document.createElement('a');
@@ -131,12 +144,22 @@ export async function downloadRosterXlsx(model, filename, sheetName = 'Roster') 
     block(y + 2, c, 1, cs, g.name, st.get({ sz: 9, wrap: true }));
     block(y + 3, c, 1, cs, g.title, st.get({ sz: 9, wrap: true }));
   });
-  heights.set(y, 30); heights.set(y + 3, 26);
+  const sigImgs = model.sigs.map(sigImage);
+  heights.set(y, sigImgs.some(Boolean) ? 46 : 30); heights.set(y + 3, 26);
   const lastRow = y + 3;
 
   const widths = [20, 28, 12.5, 12.5, 12.5, 12.5, 12.5, 12.5, 12.5];
+  // signature pictures sit just above the signature line, centred in their block
+  const sigPics = sigImgs.map((im, i) => {
+    if (!im) return null;
+    const [c, cs] = sigCols[i] || sigCols[2];
+    const span = widths.slice(c, c + cs).reduce((a, w) => a + colPx(w), 0);
+    const h = 52, w = Math.min(Math.round(h * im.w / im.h), span - 6);
+    const hh = Math.round(w * im.h / im.w);
+    return { bytes: im.bytes, w, h: hh, row: y - 1, rowOffPx: Math.max(0, 58 - hh), ...placeAt(widths, c, (span - w) / 2), name: `Signature ${i + 1}` };
+  });
   // Health centre logo + emblem in the top-right corner, as on the roster in the app
-  const logo = logoAtRight(widths, 8, 54, 1);
+  const logo = logoAtRight(widths, 8, 54, 1, sigPics);
   const sheetData = [...rows.keys()].sort((a, b) => a - b).map((r) => {
     const cells = [...rows.get(r).entries()].sort((a, b) => a[0] - b[0]).map(([, x]) => x).join('');
     return `<row r="${r}"${heights.has(r) ? ` ht="${heights.get(r)}" customHeight="1"` : ''}>${cells}</row>`;
@@ -254,7 +277,7 @@ export async function downloadRosterPdf(model, filename) {
     if (FILL[c.k]) { fill(COLORS[FILL[c.k]]); rect(x, y0, w, h, 'f'); }
     stroke(COLORS.border); ops.push('0.5 w'); rect(x, y0, w, h, 'S');
     const font = BOLD.has(c.k) ? 'HB' : 'H';
-    let size = c.k === 'xl' || c.k === 'cl' ? Math.min(fs, 7.5) : c.k === 'h' || c.k === 'hf' ? 8 : fs;
+    let size = c.k === 'xl' || c.k === 'cl' ? Math.min(fs, 7.5) : c.k === 'h' || c.k === 'hf' || c.k === 'hh' ? 8 : fs;
     const color = COLORS[TEXT[c.k] || 'text'];
     const pad = 4;
     if (c.k === 'des' || c.k === 'xl' || c.k === 'cl' || (c.k === 'h' && c.rs > 1)) {
@@ -298,8 +321,17 @@ export async function downloadRosterPdf(model, filename) {
 
   // ----- signatures
   y = Math.min(y + 50, PH - M - 44);
+  const sigImgs = model.sigs.map(sigImage);
+  if (sigImgs.some(Boolean)) y = Math.min(y + 24, PH - M - 44);
   model.sigs.forEach((g, i) => {
     const mid = M + UW / 6 + (i * UW) / 3;
+    const im = sigImgs[i];
+    if (im) {
+      // the signature picture, standing on the line
+      let ih = 32, iw = ih * im.w / im.h;
+      if (iw > 120) { iw = 120; ih = iw * im.h / im.w; }
+      ops.push(`q ${iw.toFixed(2)} 0 0 ${ih.toFixed(2)} ${(mid - iw / 2).toFixed(2)} ${Y(y - 1)} cm /Sg${i} Do Q`);
+    }
     stroke('444444'); line(mid - 60, y, mid + 60, y, 0.6);
     center(g.label ? g.label + ':' : '', mid, y + 10, 'HB', 7.5);
     center(g.name, mid, y + 19, 'H', 7.5);
@@ -308,13 +340,15 @@ export async function downloadRosterPdf(model, filename) {
 
   // ----- assemble the PDF file
   const content = ops.join('\n');
+  // pictures: the logos (Im1) and any signatures (Sg0..Sg2), numbered after the fonts
+  const xobjs = [...(logo ? [['Im1', logo]] : []), ...sigImgs.map((im, i) => (im ? [`Sg${i}`, im] : null)).filter(Boolean)];
   const objs = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 8 0 R >>${logo ? ' /XObject << /Im1 9 0 R >>' : ''} >> /Contents 4 0 R >>`,
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 8 0 R >>${xobjs.length ? ` /XObject << ${xobjs.map(([n], i) => `/${n} ${9 + i} 0 R`).join(' ')} >>` : ''} >> /Contents 4 0 R >>`,
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     ...['H', 'HB', 'TB', 'HBO'].map((f) => `<< /Type /Font /Subtype /Type1 /BaseFont /${FONT_NAME[f]} /Encoding /WinAnsiEncoding >>`),
-    ...(logo ? [`<< /Type /XObject /Subtype /Image /Width ${logo.w} /Height ${logo.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${logo.bytes.length} >>\nstream\n${bin(logo.bytes)}\nendstream`] : []),
+    ...xobjs.map(([, im]) => `<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${im.bytes.length} >>\nstream\n${bin(im.bytes)}\nendstream`),
     `<< /Title ${pdfStr(model.title)} /Producer (IHC Inventory) >>`,
   ];
   let out = '%PDF-1.4\n%\xe2\xe3\xcf\xd3\n';
