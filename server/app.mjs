@@ -1098,7 +1098,7 @@ route('GET', '/roster/:section', async ({ user, params, url }) => {
     `select row_key, duty_date::text as d, value from roster_entries where section = $1 and duty_date between $2 and $3`, [section, prevStart, end]);
   const entries = all.filter((e) => e.d >= start);
   const used = new Set(entries.map((e) => e.row_key));
-  const staff = (await q(`select id, designation, name, sort_order, active from roster_staff where section = $1 order by sort_order, id`, [section]))
+  const staff = (await q(`select id, designation, name, sort_order, active, foreign_worker from roster_staff where section = $1 order by sort_order, id`, [section]))
     .map((s) => ({ ...s, on_week: s.active || used.has('s' + s.id) }));
   const cells = {};
   const prevCells = {};
@@ -1135,7 +1135,7 @@ route('PUT', '/roster/:section/bulk', async ({ user, params, body }) => {
   const clean = list.map((c) => {
     const key = String(c?.row_key || '');
     if (!staffIds.has(key) && !extraKeys.has(key)) fail(400, 'Unknown roster row');
-    return { key, date: dateOrNull(c.date) ?? fail(400, 'Date is required'), value: cellValue(c.value) };
+    return { key, date: dateOrNull(c.date) ?? fail(400, 'Date is required'), value: cellValue(c.value), replace: c.replace === true };
   });
   const onlyEmpty = bool(body.only_empty);
   let saved = 0;
@@ -1144,7 +1144,7 @@ route('PUT', '/roster/:section/bulk', async ({ user, params, body }) => {
       if (!c.value) { await t.q(`delete from roster_entries where section=$1 and row_key=$2 and duty_date=$3`, [section, c.key, c.date]); continue; }
       const r = await t.q(
         `insert into roster_entries(section, row_key, duty_date, value, updated_by) values ($1,$2,$3,$4,$5)
-         on conflict (section, row_key, duty_date) do ${onlyEmpty ? 'nothing' : 'update set value = excluded.value, updated_by = excluded.updated_by, updated_at = now()'}
+         on conflict (section, row_key, duty_date) do ${onlyEmpty && !c.replace ? 'nothing' : 'update set value = excluded.value, updated_by = excluded.updated_by, updated_at = now()'}
          returning 1`, [section, c.key, c.date, c.value, user.id]);
       saved += r.length;
     }
@@ -1204,13 +1204,13 @@ route('POST', '/roster/:section/staff', async ({ user, params, body }) => {
     const g = await q1(`select max(sort_order) as n from roster_staff where section = $1 and designation = $2`, [section, designation]);
     sort = g.n != null ? g.n + 1 : (await q1(`select coalesce(max(sort_order), 0) + 10 as n from roster_staff where section = $1`, [section])).n;
   }
-  return q1(`insert into roster_staff(section, designation, name, sort_order) values ($1,$2,$3,$4) returning id`, [section, designation, name, sort]);
+  return q1(`insert into roster_staff(section, designation, name, sort_order, foreign_worker) values ($1,$2,$3,$4,$5) returning id`, [section, designation, name, sort, bool(body.foreign_worker)]);
 });
 route('PUT', '/roster-staff/:id', async ({ user, params, body }) => {
   needRosterEditor(user, (await q1(`select section from roster_staff where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Not found')).section);
   const [designation, name, order] = rosterStaffFields(body);
-  const r = await q1(`update roster_staff set designation=$2, name=$3, sort_order=$4, active=$5 where id=$1 returning id`,
-    [intOrNull(params.id), designation, name, order, body.active === undefined ? true : bool(body.active)]);
+  const r = await q1(`update roster_staff set designation=$2, name=$3, sort_order=$4, active=$5, foreign_worker=coalesce($6, foreign_worker) where id=$1 returning id`,
+    [intOrNull(params.id), designation, name, order, body.active === undefined ? true : bool(body.active), body.foreign_worker === undefined ? null : bool(body.foreign_worker)]);
   if (!r) fail(404, 'Not found');
   return { ok: true };
 });
@@ -1306,7 +1306,7 @@ route('GET', '/leave-balance', async ({ user, url }) => {
   needPerm(user, 'leave_view');
   const date = dateOrNull(url.searchParams.get('date')) || todayMV();
   const types = await leaveEntitlements();
-  const staff = await q(`select id, section, designation, name, joined_date::text as joined_date from roster_staff where active
+  const staff = await q(`select id, section, designation, name, foreign_worker, joined_date::text as joined_date from roster_staff where active
                          order by case section when 'hca' then 1 when 'nurses' then 2 when 'doctors' then 3 else 4 end, sort_order, name`);
   const entries = staff.length ? await leaveRows(staff, addDaysISO(date, -367), addDaysISO(date, 367)) : {};
   const adjs = staff.length ? await leaveAdjustments(staff) : {};
@@ -1316,7 +1316,7 @@ route('GET', '/leave-balance', async ({ user, url }) => {
 route('GET', '/leave-balance/:id', async ({ user, params, url }) => {
   needPerm(user, 'leave_view');
   const date = dateOrNull(url.searchParams.get('date')) || todayMV();
-  const s = await q1(`select id, section, designation, name, joined_date::text as joined_date from roster_staff where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Not found');
+  const s = await q1(`select id, section, designation, name, foreign_worker, joined_date::text as joined_date from roster_staff where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Not found');
   const types = await leaveEntitlements();
   const entries = await leaveRows([s], addDaysISO(date, -367), addDaysISO(date, 367));
   const adjs = await leaveAdjustments([s]);
@@ -1358,14 +1358,14 @@ const otherStaff = async (id) => (await q1(`select id, name from roster_staff wh
 const leaveStaff = async (id) => (await q1(`select id, name, section from roster_staff where id = $1`, [intOrNull(id)])) ?? fail(404, 'Not found');
 route('POST', '/leave-staff', async ({ user, body }) => {
   needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
-  return q1(`insert into roster_staff(section, designation, name, sort_order, joined_date) values ('other', $1, $2, 0, $3) returning id`,
-    [reqStr(body.designation, 'Designation', 120), reqStr(body.name, 'Name', 120), dateOrNull(body.joined_date, 'Joined date')]);
+  return q1(`insert into roster_staff(section, designation, name, sort_order, joined_date, foreign_worker) values ('other', $1, $2, 0, $3, $4) returning id`,
+    [reqStr(body.designation, 'Designation', 120), reqStr(body.name, 'Name', 120), dateOrNull(body.joined_date, 'Joined date'), bool(body.foreign_worker)]);
 });
 route('PUT', '/leave-staff/:id', async ({ user, params, body }) => {
   needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
   const s = await otherStaff(params.id);
-  await q(`update roster_staff set designation = $2, name = $3, active = $4 where id = $1`,
-    [s.id, reqStr(body.designation, 'Designation', 120), reqStr(body.name, 'Name', 120), body.active === undefined ? true : bool(body.active)]);
+  await q(`update roster_staff set designation = $2, name = $3, active = $4, foreign_worker = coalesce($5, foreign_worker) where id = $1`,
+    [s.id, reqStr(body.designation, 'Designation', 120), reqStr(body.name, 'Name', 120), body.active === undefined ? true : bool(body.active), body.foreign_worker === undefined ? null : bool(body.foreign_worker)]);
   return { ok: true };
 });
 // Record leave for every day from..to (body { code, from, to }); replaces whatever was on those days
