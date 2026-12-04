@@ -1607,12 +1607,15 @@ function rosterRuleIssues(d) {
   const out = new Map(); // 'rowkey|day' -> message
   for (const s of d.staff) {
     const k = 's' + s.id;
+    const rule = ruleFor(d.section, s.designation);
     for (const day of d.days) {
       const v = d.cells[k]?.[day] || '';
-      if (breaksNightRule(dayBefore(d, k, day), v)) out.set(`${k}|${day}`, `${s.name}: ${SHIFT_WORD[shiftBase(v)]} on ${fmtDate(day)} straight after a Night shift`);
-      else if (shiftBase(v) === 'M' && shiftBase(dayBefore(d, k, day)) === 'E' && ruleFor(d.section, s.designation)?.noMAfterE) out.set(`${k}|${day}`, `${s.name}: Morning on ${fmtDate(day)} straight after an Evening shift`);
+      if (rule?.restAfterNight !== false && breaksNightRule(dayBefore(d, k, day), v)) out.set(`${k}|${day}`, `${s.name}: ${SHIFT_WORD[shiftBase(v)]} on ${fmtDate(day)} straight after a Night shift`);
+      else if (shiftBase(v) === 'M' && shiftBase(dayBefore(d, k, day)) === 'E' && rule?.noMAfterE) out.set(`${k}|${day}`, `${s.name}: Morning on ${fmtDate(day)} straight after an Evening shift`);
     }
   }
+  // Break release and 00:00 – 08:00 on-call: the person named must be on the right shift that day (not on leave or off)
+  for (const c of ruleExtraChecks(d)) if (c.problem) out.set(`${c.key}|${c.day}`, c.problem);
   return out;
 }
 
@@ -1641,7 +1644,7 @@ function genericFillGroup(d, g, ps, fills, gaps, notes, weekNo) {
       let run = 0;
       for (let i = 6; i >= 0 && shiftBase(prev(p, i)) === 'N'; i--) run++;
       const fixedOff = days.filter((_, i) => cur(p, i) && !isWorkShift(cur(p, i))).length;
-      const offTarget = Math.max(1, onLeave(p) ? avgOff : offsOf(p));
+      const offTarget = p.foreign_worker ? 1 : Math.max(1, onLeave(p) ? avgOff : offsOf(p)); // foreign workers: 1 day off a week
       return [p.id, {
         last: prev(p, 6), nightRun: run, worked: 0, nights: 0,
         prevNights: pdays.filter((_, i) => shiftBase(prev(p, i)) === 'N').length,
@@ -1703,6 +1706,8 @@ function genericFillGroup(d, g, ps, fills, gaps, notes, weekNo) {
 // Per roster, per group of staff (matched on the designation):
 //   offs: days off each week (the same for everyone in the group)
 //   nights: 'pairs' = 2 nights in a row each, taking turns in the night order, with a day off just before
+//   restAfterNight: false = no day off after the nights; Morning or Evening is allowed the next day
+//   (foreign workers get 1 day off a week instead of `offs`)
 //   minM / minE: at least this many on Morning / Evening every day
 //   noMAfterE: nobody works Morning the day after an Evening
 //   releases: break release rows — who releases whose break, e.g. { shift: 'N', by: 'E' } = an Evening staff releases the Night break
@@ -1710,7 +1715,7 @@ function genericFillGroup(d, g, ps, fills, gaps, notes, weekNo) {
 const DEFAULT_NIGHT_ORDER = 'Jazuly, Nazfa, Shahudha, Mariyam, Zidna, Amaal';
 const ROSTER_RULES = {
   hca: [
-    { match: /attendant/i, offs: 2, nights: 'pairs', minM: 1, minE: 1, noMAfterE: true,
+    { match: /attendant/i, offs: 2, nights: 'pairs', restAfterNight: false, minM: 1, minE: 1, noMAfterE: true,
       releases: [{ shift: 'N', by: 'E' }, { shift: 'E', by: 'M' }, { shift: 'M', by: 'E' }] },
     { match: /driver/i, oncall: 'M' },
   ],
@@ -1744,6 +1749,33 @@ function nightOrderOf(d, ps) {
   return [...out, ...ps.filter((p) => !out.includes(p))];
 }
 
+// Who is named in a break release / on-call box ("Zidna - N" or "Zidna"), checked against the shifts that day
+function ruleExtraChecks(d, val = (k, day) => d.cells[k]?.[day] || '') {
+  const out = [];
+  const people = d.staff.filter((s) => s.active);
+  for (const g of [...new Set(people.map((p) => p.designation))]) {
+    const rule = ruleFor(d.section, g);
+    if (!rule) continue;
+    const ps = people.filter((p) => p.designation === g);
+    const names = namesOf(ps);
+    const who = (txt) => { const n = String(txt).split(' - ')[0].trim().toLowerCase(); const i = names.findIndex((x) => x.toLowerCase() === n); return i >= 0 ? ps[i] : null; };
+    const shiftOf = (p, day) => shiftBase(val('s' + p.id, day));
+    const check = (r, need, j) => d.days.forEach((day) => {
+      const v = d.cells[r.key]?.[day] || '';
+      if (!v) { out.push({ key: r.key, day, group: g, need, index: j, empty: true }); return; }
+      const p = who(v);
+      if (!p) { out.push({ key: r.key, day, group: g, need, index: j }); return; }
+      const s = val('s' + p.id, day);
+      const ok = shiftOf(p, day) === need;
+      out.push({ key: r.key, day, group: g, need, index: j, ok,
+        problem: ok ? null : `${p.name} is in ${r.label || 'the box below'} on ${fmtDate(day)} but is ${isLeave(s) ? 'on leave' : !s ? 'not on a shift' : shiftBase(s) === 'OFF' ? 'off' : `on ${SHIFT_NAME[shiftBase(s)] || s}`} — needs someone on ${SHIFT_NAME[need]}` });
+    });
+    if (rule.releases) releaseRowsOf(d, g).forEach((r, j) => { if (rule.releases[j]) check(r, rule.releases[j].by, j); });
+    if (rule.oncall) nightOnCallRowsOf(d, g).forEach((r) => check(r, rule.oncall, -1));
+  }
+  return out;
+}
+
 function ruleFillGroup(d, g, ps, rule, fills, gaps, weekNo) {
   const days = d.days, pdays = d.prev_days || [];
   const key = (p) => 's' + p.id;
@@ -1775,7 +1807,7 @@ function ruleFillGroup(d, g, ps, rule, fills, gaps, weekNo) {
       if (already) { // a night entered by hand counts as this person's turn
         if (already !== cur) { cur = already; left = base(at(already, i - 1)) === 'N' ? 0 : 1; } else left = Math.max(0, left - 1);
         started = true;
-        if (left === 0) { put(cur, i + 1, 'OFF'); cur = order[(order.indexOf(cur) + 1) % order.length]; started = false; }
+        if (left === 0) { if (rule.restAfterNight !== false) put(cur, i + 1, 'OFF'); cur = order[(order.indexOf(cur) + 1) % order.length]; started = false; }
         continue;
       }
       if (left === 0 || !cur || !empty(cur, i)) {
@@ -1791,22 +1823,30 @@ function ruleFillGroup(d, g, ps, rule, fills, gaps, weekNo) {
         if (!pick) { gaps.push(`${g}: ${DOW[dayIndex(days[i])]} ${fmtDate(days[i])} has nobody free for the Night shift`); continue; }
         cur = pick; left = 2; started = false;
       }
-      if (!started) put(cur, i - 1, 'OFF'); // the day off before the nights
+      if (!started) {
+        // the day off before the nights; for a Sunday start it was last Saturday
+        if (i === 0 && !['OFF', 'N'].includes(base(prevV(cur, 6))) && !isLeave(prevV(cur, 6)))
+          gaps.push(`${g}: ${cur.name} starts nights on Sunday ${fmtDate(days[0])}, but last Saturday was not a day off`);
+        put(cur, i - 1, 'OFF');
+      }
       put(cur, i, 'N'); left--; started = true;
-      if (left === 0) { put(cur, i + 1, 'OFF'); cur = order[(order.indexOf(cur) + 1) % order.length]; started = false; }
+      if (left === 0) { if (rule.restAfterNight !== false) put(cur, i + 1, 'OFF'); cur = order[(order.indexOf(cur) + 1) % order.length]; started = false; }
     }
+    // Next week's nights start on Sunday: that person's day off before them is this Saturday
+    if (left === 0 && cur && empty(cur, 6)) put(cur, 6, 'OFF');
   }
-  // Nobody works Morning or Evening after a Night: that day is off
-  for (const p of ps) for (let i = 0; i < 7; i++) if (base(at(p, i - 1)) === 'N' && base(at(p, i)) !== 'N') put(p, i, 'OFF');
+  // Nobody works Morning or Evening after a Night: that day is off (unless this group works the day after nights)
+  if (rule.restAfterNight !== false) for (const p of ps) for (let i = 0; i < 7; i++) if (base(at(p, i - 1)) === 'N' && base(at(p, i)) !== 'N') put(p, i, 'OFF');
 
   // 2. Days off: the same number for everyone, on the days with the most people available
   const need = (rule.nights ? 1 : 0) + (rule.minM || 1) + (rule.minE || 0);
   const avail = (i) => ps.filter((p) => empty(p, i) || isWorkShift(at(p, i))).length;
   const offs = (p) => plan.get(p.id).filter((v) => base(v) === 'OFF').length;
   const people = [...ps].sort((a, b) => rot(a) - rot(b));
+  const offTarget = (p) => (p.foreign_worker ? Math.min(1, rule.offs || 1) : rule.offs || 0);
   for (let round = 0; round < (rule.offs || 0); round++) {
     for (const p of people) {
-      if (offs(p) >= rule.offs) continue;
+      if (offs(p) >= offTarget(p)) continue;
       let best = -1, bestScore = -Infinity;
       for (let i = 0; i < 7; i++) {
         if (!empty(p, i)) continue;
@@ -1861,6 +1901,8 @@ function autoFillWeek(d) {
   // the week as it will be after these fills
   const val = (k, day) => fills.find((f) => f.row_key === k && f.date === day)?.value ?? d.cells[k]?.[day] ?? '';
   const handled = new Set();
+  // boxes naming someone who will not be on the right shift (e.g. on leave) are filled again
+  const stale = new Set(ruleExtraChecks(d, val).filter((c) => c.problem).map((c) => `${c.key}|${c.day}`));
   for (const g of groups) {
     const rule = ruleFor(d.section, g);
     if (!rule) continue;
@@ -1877,11 +1919,12 @@ function autoFillWeek(d) {
         rule.releases.forEach((rel, j) => {
           const r = rows[j];
           if (!r) return;
-          if (d.cells[r.key]?.[day]) return;
+          const curV = d.cells[r.key]?.[day];
+          if (curV && !stale.has(`${r.key}|${day}`)) return;
           const who = pickLeast(on(i, rel.by), today, i);
           if (!who) { gaps.push(`${g}: ${DOW[dayIndex(day)]} ${fmtDate(day)} — nobody on ${SHIFT_NAME[rel.by]} to release the ${SHIFT_NAME[rel.shift]} break`); return; }
           today.add(who.id); used.set(who.id, (used.get(who.id) || 0) + 1);
-          fills.push({ row_key: r.key, date: day, value: `${names.get(who.id)} - ${rel.shift}` });
+          fills.push({ row_key: r.key, date: day, value: `${names.get(who.id)} - ${rel.shift}`, ...(curV ? { replace: true } : {}) });
         });
       });
     }
@@ -1890,12 +1933,13 @@ function autoFillWeek(d) {
       for (const r of nightOnCallRowsOf(d, g)) {
         handled.add(r.key);
         days.forEach((day, i) => {
-          if (d.cells[r.key]?.[day]) return;
+          const curV = d.cells[r.key]?.[day];
+          if (curV && !stale.has(`${r.key}|${day}`)) return;
           const list = on(i, rule.oncall);
           const who = [...list].sort((a, b) => (ocUsed.get(a.id) || 0) - (ocUsed.get(b.id) || 0) || (ps.indexOf(a) + i) % ps.length - (ps.indexOf(b) + i) % ps.length)[0];
           if (!who) { gaps.push(`${g}: ${DOW[dayIndex(day)]} ${fmtDate(day)} — nobody on ${SHIFT_NAME[rule.oncall]} for the 00:00 – 08:00 on-call`); return; }
           ocUsed.set(who.id, (ocUsed.get(who.id) || 0) + 1);
-          fills.push({ row_key: r.key, date: day, value: names.get(who.id) });
+          fills.push({ row_key: r.key, date: day, value: names.get(who.id), ...(curV ? { replace: true } : {}) });
         });
       }
     }
@@ -1918,10 +1962,11 @@ function rosterRulesText(section, d) {
     if (!r) continue;
     const t = [];
     if (r.offs) t.push(`${r.offs} day${r.offs === 1 ? '' : 's'} off each per week`);
-    if (r.nights === 'pairs') t.push(`2 nights in a row each, taking turns (${String(d.config.night_order || DEFAULT_NIGHT_ORDER)}), with a day off before the nights`);
+    if (r.nights === 'pairs') t.push(`2 nights in a row each, taking turns (${String(d.config.night_order || DEFAULT_NIGHT_ORDER)}), with a day off the day before the nights (the Saturday before when nights start on a Sunday)${r.restAfterNight === false ? ' and no day off after them' : ''}`);
+    if (r.offs > 1) t.push('foreign workers 1 day off a week');
     if (r.minM && r.minM > 1) t.push(`at least ${r.minM} on Morning and ${r.minE} on Evening every day`);
     if (r.noMAfterE) t.push('no Morning after Evening');
-    if (r.releases) t.push(r.releases.map((x) => `${SHIFT_NAME[x.shift]} break released by ${SHIFT_NAME[x.by]} staff`).join(', '));
+    if (r.releases) t.push(r.releases.map((x) => `${SHIFT_NAME[x.shift]} break released by ${SHIFT_NAME[x.by]} staff`).join(', ') + ' (never someone on leave or off)');
     if (r.oncall) t.push(`${SHIFT_NAME[r.oncall]} staff on call 00:00 – 08:00`);
     out.push(`${g}: ${t.join('; ')}.`);
   }
@@ -2019,7 +2064,15 @@ PAGES.roster = async (view, { id, query }) => {
       if (el.tagName === 'BUTTON') { el.textContent = r.value || '\u00a0'; el.setAttribute('aria-label', `${day}: ${r.value || 'empty'}`); } else el.value = r.value;
       td.className = tdClass(r.value, day);
       refreshRules();
-      if (k.startsWith('s')) leaveToast(k.slice(1), day, r.value);
+      if (k.startsWith('s')) {
+        leaveToast(k.slice(1), day, r.value);
+        const bad = ruleExtraChecks(d).filter((c) => c.day === day && c.problem && c.problem.startsWith((d.staff.find((s) => 's' + s.id === k) || {}).name + ' '));
+        if (bad.length && (isLeave(r.value) || shiftBase(r.value) === 'OFF')) {
+          for (const c of bad) { await PUT(`/roster/${section}/cell`, { row_key: c.key, date: day, value: '' }); (d.cells[c.key] ||= {})[day] = ''; }
+          toast(`${(d.staff.find((s) => 's' + s.id === k) || {}).name} taken out of ${bad.length} break release / on-call box${bad.length === 1 ? '' : 'es'} that day`, 'ok');
+          route();
+        }
+      }
     } catch (e) {
       if (el.tagName === 'BUTTON') el.textContent = before || '\u00a0'; else el.value = before;
       td.className = tdClass(before, day) + ' r-err';
@@ -2093,7 +2146,7 @@ PAGES.roster = async (view, { id, query }) => {
       const { fills, gaps, notes } = autoFillWeek(d);
       if (!fills.length) { modal('Auto-fill', html`<p>Nothing to fill.</p>${notes.map((n) => html`<p class="small muted">${n}</p>`)}`); return; }
       const r = await PUT(`/roster/${section}/bulk`, { cells: fills, only_empty: true });
-      lastAutoFill = { section, week: d.week_start, cells: fills };
+      lastAutoFill = { section, week: d.week_start, cells: fills.map((c) => ({ ...c, before: c.replace ? d.cells[c.row_key]?.[c.date] || '' : '' })) };
       await route();
       if (gaps.length || notes.length) {
         modal('Auto-fill done — please check', html`<p>${r.saved} boxes filled.</p>
@@ -2103,7 +2156,7 @@ PAGES.roster = async (view, { id, query }) => {
     });
   };
   if ($('#undoFill', view)) $('#undoFill', view).onclick = (e) => busy(e.target, async () => {
-    await PUT(`/roster/${section}/bulk`, { cells: lastAutoFill.cells.map((c) => ({ ...c, value: '' })) });
+    await PUT(`/roster/${section}/bulk`, { cells: lastAutoFill.cells.map((c) => ({ row_key: c.row_key, date: c.date, value: c.before || '' })) });
     lastAutoFill = null; toast('Auto-fill undone', 'ok'); route();
   });
   if ($('#nightBtn', view)) $('#nightBtn', view).onclick = () => nightOrderModal(section, d);
@@ -2241,7 +2294,7 @@ PAGES.leave = async (view, { query }) => {
       <div><button class="btn primary">Show</button></div></form>
       <div class="bal-legend small">${d.types.map((t) => html`<span><b>${t.code}</b> ${t.name}: ${t.unpaid ? 'no allowance, every day is no pay' : `${t.days} days a year`}</span>`)}</div></div>
     <div class="table-wrap"><table class="bal-table"><thead><tr><th>Name</th><th>Joined</th><th>Leave year</th>${d.types.map((t) => html`<th class="num">${t.code}<div class="small muted" style="text-transform:none;letter-spacing:0">${t.name}</div></th>`)}</tr></thead>
-      <tbody>${list.length ? list.map((s) => html`<tr class="clickable" data-id="${s.id}"><td><strong>${s.name}</strong><div class="small muted">${s.designation}${s.section === 'other' ? html` · <span class="badge info">not on a roster</span>` : ''}</div></td>
+      <tbody>${list.length ? list.map((s) => html`<tr class="clickable" data-id="${s.id}"><td><strong>${s.name}</strong><div class="small muted">${s.designation}${s.foreign_worker ? html` · <span class="badge">foreign</span>` : ''}${s.section === 'other' ? html` · <span class="badge info">not on a roster</span>` : ''}</div></td>
         <td class="nowrap">${s.joined_date ? fmtDate(s.joined_date) : html`<span class="badge warn">Not set</span>`}</td>
         <td class="small nowrap">${balYear(s.year)}${s.year.calendar ? html`<div class="muted">calendar year</div>` : s.year.not_started ? html`<div class="muted">starts later</div>` : ''}</td>
         ${d.types.map((t) => cell(s.balance[t.code], t))}</tr>`) : html`<tr><td colspan="${3 + d.types.length}" class="empty">${section === 'other' ? 'No staff added yet. Click “Add staff not on a roster”.' : 'No staff found.'}</td></tr>`}</tbody></table></div></div>`.s;
@@ -2335,6 +2388,7 @@ function otherStaffForm(s) {
     <div><label>Name *</label><input name="name" required maxlength="120" value="${s?.name || ''}"></div>
     <div><label>Designation *</label><input name="designation" required maxlength="120" value="${s?.designation || ''}" placeholder="e.g. Pharmacist, Administration Officer"></div>
     ${isNew ? html`<div><label>Joined on</label><input type="date" name="joined_date"><div class="field-hint">Their leave year starts on this date each year.</div></div>` : ''}
+    <div style="align-self:end"><label class="check"><input type="checkbox" name="foreign_worker" ${s?.foreign_worker ? raw('checked') : ''}> Foreign worker</label></div>
   </form>${isNew ? html`<p class="small muted">After adding, click their name in the list to record leave or set the balance by hand.</p>` : ''}`,
   { foot: html`${isNew ? '' : html`<button class="btn danger" data-a="rm" style="margin-right:auto">Remove from leave balance</button>`}<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">${isNew ? 'Add' : 'Save'}</button>` });
   const f = $('form', m.el);
@@ -2357,12 +2411,13 @@ function rosterStaffModal(section, d) {
     <td><input name="designation" list="rdes" value="${s.designation || ''}" required></td>
     <td><input name="name" value="${s.name || ''}" required></td>
     <td><input name="sort_order" type="number" value="${s.sort_order ?? ''}" style="width:70px" placeholder="auto"></td>
+    <td><label class="check"><input type="checkbox" name="foreign_worker" ${s.foreign_worker ? raw('checked') : ''}> Foreign</label></td>
     <td>${s.id ? html`<label class="check"><input type="checkbox" name="active" ${s.active ? raw('checked') : ''}> On roster</label>` : ''}</td>
     <td><button class="btn small ${s.id ? '' : 'primary'}" data-save>${s.id ? 'Save' : 'Add'}</button></td></tr>`;
   const m = modal(`Staff list — ${ROSTERS[section]}`, html`
-    <p class="small muted">People are grouped by designation, in the order shown (lower numbers first). Untick “On roster” when someone leaves — past rosters keep their name.</p>
+    <p class="small muted">People are grouped by designation, in the order shown (lower numbers first). Untick “On roster” when someone leaves — past rosters keep their name. Tick “Foreign” for foreign workers (1 day off a week in Auto-fill); unticked = local.</p>
     <datalist id="rdes">${des.map((x) => html`<option value="${x}">`)}${['Health Care Attendants', 'Drivers', 'Clinical Nurse', 'Registered Nurses', 'Enrolled Nurse', 'Medical Officer', 'General Practitioner'].filter((x) => !des.includes(x)).map((x) => html`<option value="${x}">`)}</datalist>
-    <div class="table-wrap"><table class="staff-edit"><thead><tr><th>Designation</th><th>Name</th><th>Order</th><th></th><th></th></tr></thead>
+    <div class="table-wrap"><table class="staff-edit"><thead><tr><th>Designation</th><th>Name</th><th>Order</th><th>Worker</th><th></th><th></th></tr></thead>
     <tbody>${d.staff.map(row)}${row({ designation: des[des.length - 1] || '' })}</tbody></table></div>`, { wide: true, foot: html`<button class="btn primary" data-a="done">Done</button>` });
   let changed = false;
   $$('[data-save]', m.el).forEach((b) => b.onclick = (e) => busy(e.target, async () => {
