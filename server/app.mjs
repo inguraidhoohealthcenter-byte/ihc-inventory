@@ -403,6 +403,13 @@ route('GET', '/dashboard', async ({ user }) => {
     `select count(*) filter (where type='receive')::int as receipts,
             count(*) filter (where type='issue')::int as issues
        from movements where movement_date >= date_trunc('month', current_date)`);
+  // Last 6 months of stock activity, for the dashboard chart (one small grouped query)
+  const monthly = await q(
+    `select to_char(date_trunc('month', movement_date), 'YYYY-MM') as month,
+            count(*) filter (where type='receive')::int as receipts,
+            count(*) filter (where type='issue')::int as issues
+       from movements where movement_date >= date_trunc('month', current_date) - interval '5 months'
+      group by 1 order by 1`);
   const assets = await q1(
     `select count(*)::int as total,
             count(*) filter (where status in ('under_repair','out_of_order'))::int as needs_attention,
@@ -430,6 +437,7 @@ route('GET', '/dashboard', async ({ user }) => {
     low_stock: low.sort((a, b) => a.usable_stock - b.usable_stock).slice(0, 15),
     expiring,
     recent,
+    monthly,
     assets,
   };
 });
