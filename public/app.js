@@ -3073,7 +3073,7 @@ PAGES.pv = async (view) => {
     preview();
   };
   let prevTimer;
-  const preview = () => { clearTimeout(prevTimer); prevTimer = setTimeout(() => { const box = $('#pvPrev', view); if (!box) return; box.innerHTML = ''; const cv = lib.pvCanvas(v, 1.5); cv.style.width = '100%'; cv.style.height = 'auto'; box.appendChild(cv); }, 250); };
+  const preview = () => { clearTimeout(prevTimer); prevTimer = setTimeout(async () => { await lib.loadPvFonts(); const box = $('#pvPrev', view); if (!box) return; box.innerHTML = ''; const cv = lib.pvCanvas(v, 1.5); cv.style.width = '100%'; cv.style.height = 'auto'; box.appendChild(cv); }, 250); };
   const soft = () => { saveDraft(); preview(); const tt = lib.pvTotals(v); const big = $('.pv-big strong', view); if (big) big.textContent = 'MVR ' + money(tt.mvr); const tot = $('.pv-total strong', view); if (tot) tot.textContent = 'MVR ' + money(tt.mvr); const w = $('.pv-words', view); if (w) w.textContent = lib.amountWords(tt.mvr); };
   const addGl = () => new Promise((resolve) => {
     const m = modal('Add GL code', html`<form class="form-grid"><div class="full"><label>New GL code</label><input name="gl" inputmode="numeric" pattern="[0-9]{3,12}" required placeholder="e.g. 222010"></div></form>`,

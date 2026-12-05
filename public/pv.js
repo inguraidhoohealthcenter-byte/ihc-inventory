@@ -181,11 +181,25 @@ export function pvXlsx(v) {
 // ---------------------------------------------------------------------------
 const THAANA = /[ހ-޿]/;
 const FAMILY = {
-  Faruma: '"Faruma", "MV Faseyha", "MV Boli", "Noto Sans Thaana", sans-serif',
+  Faruma: '"IHC Faruma", "Faruma", "MV Faseyha", "MV Boli", "Noto Sans Thaana", sans-serif',
   Calibri: '"Calibri", "Carlito", "Segoe UI", "Inter", Arial, sans-serif',
   Arial: 'Arial, "Liberation Sans", Helvetica, sans-serif',
 };
 const fam = (name) => FAMILY[name] || FAMILY.Calibri;
+// Faruma (the voucher's Dhivehi labels only, so every device draws the real Faruma)
+let farumaReady = null;
+export function loadPvFonts() {
+  if (!farumaReady) {
+    farumaReady = (async () => {
+      try {
+        if (typeof FontFace === 'undefined' || !document.fonts) return;
+        const f = new FontFace('IHC Faruma', 'url(/fonts/faruma-pv.woff2) format("woff2")');
+        document.fonts.add(await f.load());
+      } catch { /* fall back to an installed Thaana font */ }
+    })();
+  }
+  return farumaReady;
+}
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 function fmtCell(c, numFmt) {
   const v = c.val;
@@ -290,7 +304,8 @@ export function pvCanvas(v, scale = 3) {
 
 // One-page A4 PDF holding the drawn voucher as a sharp image
 export async function pvPdf(v) {
-  if (document.fonts?.load) await Promise.all(['bold 13px "Faruma"', '15px "Calibri"', '15px "Carlito"'].map((f) => document.fonts.load(f).catch(() => {})));
+  await loadPvFonts();
+  if (document.fonts?.load) await Promise.all(['bold 13px "IHC Faruma"', '15px "Calibri"', '15px "Carlito"'].map((f) => document.fonts.load(f).catch(() => {})));
   const cv = pvCanvas(v, 3.2);
   const jpg = await new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.92));
   const img = new Uint8Array(await jpg.arrayBuffer());
