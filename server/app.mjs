@@ -113,7 +113,7 @@ const ROLES = Object.keys(ROLE_RANK);
 // What a non-admin account may do. Administrators can do everything, including managing user accounts.
 const PERMS = ['stock_view', 'stock_issue', 'stock_manage', 'equipment_view', 'equipment_log', 'equipment_manage',
   'roster_view_hca', 'roster_edit_hca', 'roster_view_nurses', 'roster_edit_nurses', 'roster_view_doctors', 'roster_edit_doctors',
-  'leave_view', 'leave_edit', 'reports', 'settings'];
+  'leave_view', 'leave_edit', 'reports', 'settings', 'pv'];
 // Accounts made before access lists existed: work out their access from the old role
 function legacyPerms(u) {
   const r = ROLE_RANK[u.role] || 1;
@@ -440,6 +440,65 @@ route('GET', '/dashboard', async ({ user }) => {
     monthly,
     assets,
   };
+});
+
+// ----- Payment vouchers -----
+// Kept in the settings table (key 'pv_config'): latest PV number used, GL code list, default signatories.
+const PV_GL_DEFAULT = ['221001', '221002', '221005', '222001', '222002', '222003', '222004', '222005', '222006', '222007', '222008', '222009', '222011',
+  '223008', '223011', '223012', '223013', '224001', '226002', '226006', '226007', '226009', '226010', '226014', '226016', '423001', '423002', '423008'];
+const PV_SIG_DEFAULT = [
+  { label: 'Prepared By', name: 'Yasmeen Abdul Gadir', designation: 'HealthCare Administration Officer' },
+  { label: 'Checked by', name: 'Aishath Hidhayaa', designation: 'HealthCare Administration Officer' },
+  { label: 'Authrsd by', name: 'Shaiba Ishag Khalid', designation: 'Senior HealthCare Administration Officer' },
+  { label: 'Authrsd by', name: '', designation: 'Financial Executive ( MOH)' },
+];
+async function pvConfig() {
+  const row = await q1(`select value from settings where key = 'pv_config'`);
+  let c = {};
+  try { c = row ? JSON.parse(row.value) : {}; } catch {}
+  return {
+    latest: typeof c.latest === 'string' ? c.latest : '',
+    gl_codes: Array.isArray(c.gl_codes) ? c.gl_codes : PV_GL_DEFAULT,
+    signatories: Array.isArray(c.signatories) && c.signatories.length === 4 ? c.signatories : PV_SIG_DEFAULT,
+  };
+}
+async function savePvConfig(c) {
+  await q(`insert into settings(key, value) values ('pv_config', $1) on conflict (key) do update set value = excluded.value`, [JSON.stringify(c)]);
+}
+const pvNoClean = (v) => { const s = str(v, 60); if (s && !/^[A-Za-z0-9/._\- ]+$/.test(s)) fail(400, 'PV number can only use letters, numbers and / - .'); return s || ''; };
+// PV/1622/2026/0045 -> [2026, 45]; used to make sure the latest number only goes forward
+const pvKey = (s) => { const m = String(s || '').match(/(\d{4})\D+(\d+)\s*$/); return m ? [+m[1], +m[2]] : null; };
+const pvNewer = (a, b) => { const x = pvKey(a), y = pvKey(b); if (!x || !y) return true; return x[0] > y[0] || (x[0] === y[0] && x[1] > y[1]); };
+route('GET', '/pv/config', async ({ user }) => {
+  needPerm(user, 'pv');
+  return pvConfig();
+});
+route('PUT', '/pv/config', async ({ user, body }) => {
+  needPerm(user, 'pv');
+  const c = await pvConfig();
+  if (body.latest !== undefined) c.latest = pvNoClean(body.latest);
+  if (body.gl_codes !== undefined) {
+    if (!Array.isArray(body.gl_codes)) fail(400, 'GL codes must be a list');
+    const codes = [...new Set(body.gl_codes.map((x) => String(x).trim()).filter(Boolean))];
+    for (const g of codes) if (!/^\d{3,12}$/.test(g)) fail(400, `GL code “${g}” should be numbers only`);
+    if (codes.length > 500) fail(400, 'Too many GL codes');
+    c.gl_codes = codes.sort();
+  }
+  if (body.signatories !== undefined) {
+    if (!Array.isArray(body.signatories) || body.signatories.length !== 4) fail(400, 'Four signature lines are needed');
+    c.signatories = body.signatories.map((g, i) => ({ label: str(g.label, 40) || PV_SIG_DEFAULT[i].label, name: str(g.name, 80) || '', designation: str(g.designation, 100) || '' }));
+  }
+  await savePvConfig(c);
+  return c;
+});
+// Called when a voucher is downloaded: its number becomes the latest (only ever moves forward)
+route('POST', '/pv/used', async ({ user, body }) => {
+  needPerm(user, 'pv');
+  const no = pvNoClean(body.pv_no);
+  if (!no) fail(400, 'PV number is required');
+  const c = await pvConfig();
+  if (!c.latest || pvNewer(no, c.latest)) { c.latest = no; await savePvConfig(c); }
+  return c;
 });
 
 // ----- Items -----
