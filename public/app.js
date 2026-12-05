@@ -2,6 +2,22 @@
 // Plain JavaScript, no build step. Talks to /api/* (Netlify Function).
 import { downloadXLSX } from './xlsx.js';
 import { downloadRosterXlsx, downloadRosterPdf } from './roster-export.js';
+import { svgIcon } from './icons.js';
+
+// ---------------------------------------------------------------------------
+// Theme (light / dark / follow the device) — kept in this browser only
+// ---------------------------------------------------------------------------
+const THEME_KEY = 'ihc_theme';
+const getTheme = () => { try { return localStorage.getItem(THEME_KEY) || 'auto'; } catch { return 'auto'; } };
+const darkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+function applyTheme(t = getTheme()) {
+  const dark = t === 'dark' || (t === 'auto' && darkQuery?.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#0B1220' : '#064E48');
+}
+function setTheme(t) { try { localStorage.setItem(THEME_KEY, t); } catch {} applyTheme(t); }
+applyTheme();
+darkQuery?.addEventListener?.('change', () => applyTheme());
 
 // ---------------------------------------------------------------------------
 // Utilities
@@ -19,6 +35,10 @@ function html(strings, ...values) {
   strings.forEach((s, i) => { out += s + (i < values.length ? val(values[i]) : ''); });
   return new Raw(out);
 }
+
+// Lucide icons (see icons.js). Old short names still work.
+const ICON_ALIAS = { staff: 'users', duty: 'calendar-check', box: 'package', tool: 'wrench', roster: 'calendar-days', leave: 'plane', alert: 'triangle-alert', ok: 'circle-check' };
+const icon = (k, cls = '') => raw(svgIcon(ICON_ALIAS[k] || k, cls));
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const fmtDate = (d) => {
@@ -95,9 +115,11 @@ function setToken(t) {
 function toast(msg, type = '') {
   const el = document.createElement('div');
   el.className = 'toast ' + type;
-  el.textContent = msg;
+  el.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  el.innerHTML = svgIcon(type === 'error' ? 'circle-alert' : type === 'ok' ? 'circle-check' : 'info');
+  const t = document.createElement('span'); t.textContent = msg; el.appendChild(t);
   $('#toast').appendChild(el);
-  setTimeout(() => el.remove(), type === 'error' ? 6000 : 3500);
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 220); }, type === 'error' ? 6000 : 3500);
 }
 
 function formData(form) {
@@ -111,10 +133,10 @@ function formData(form) {
 }
 
 async function busy(btn, fn) {
-  if (btn) { btn.disabled = true; }
+  if (btn) { btn.disabled = true; btn.classList.add('is-busy'); }
   try { return await fn(); }
   catch (e) { toast(e.message, 'error'); }
-  finally { if (btn) btn.disabled = false; }
+  finally { if (btn) { btn.disabled = false; btn.classList.remove('is-busy'); } }
 }
 
 // Exports a styled Excel (.xlsx) file. opts: { title, period, totals: [header names], tint(row) -> 'bad'|'warn'|null }
@@ -135,7 +157,7 @@ function modal(title, body, { wide = false, foot = null } = {}) {
   const back = document.createElement('div');
   back.className = 'modal-back';
   back.innerHTML = html`<div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">
-      <div class="modal-head"><h2>${title}</h2><button class="x" aria-label="Close">×</button></div>
+      <div class="modal-head"><h2>${title}</h2><button class="x" aria-label="Close">${icon('x')}</button></div>
       <div class="modal-body">${body}</div>
       ${foot ? html`<div class="modal-foot">${foot}</div>` : ''}
     </div>`.s;
@@ -150,9 +172,10 @@ function modal(title, body, { wide = false, foot = null } = {}) {
 }
 
 function confirmBox(title, message, okLabel = 'Confirm') {
+  const danger = /delete|remove|clear|disable|dispose/i.test(okLabel + ' ' + title);
   return new Promise((resolve) => {
-    const m = modal(title, html`<p>${message}</p>`, {
-      foot: html`<button class="btn" data-a="no">Cancel</button><button class="btn primary" data-a="yes">${okLabel}</button>`,
+    const m = modal(title, html`<div class="confirm-ico ${danger ? 'bad' : ''}">${icon(danger ? 'trash-2' : 'triangle-alert')}</div><p style="margin:0">${message}</p>`, {
+      foot: html`<button class="btn" data-a="no">Cancel</button><button class="btn ${danger ? 'danger' : 'primary'}" data-a="yes">${okLabel}</button>`,
     });
     $('[data-a=no]', m.el).onclick = () => { m.close(); resolve(false); };
     $('[data-a=yes]', m.el).onclick = () => { m.close(); resolve(true); };
@@ -239,12 +262,23 @@ function itemCombo(input, onPick, { placeholder = 'Search item name or code…' 
 // ---------------------------------------------------------------------------
 // Auth screens
 // ---------------------------------------------------------------------------
+// Sign-in screens: brand panel on the left (hidden on phones), form card on the right
+function wrapAuth() {
+  const w = $('.auth-wrap'), card = w && $('.auth-card', w);
+  if (!card || $('.auth-main', w)) return;
+  const main = document.createElement('div'); main.className = 'auth-main'; main.appendChild(card);
+  w.innerHTML = html`<div class="auth-side"><div class="brand-mark"><img src="/img/ihc-logo.png" alt=""></div>
+    <div><h2>Health centre management, in one place</h2><p>Stock, equipment, duty rosters and leave for ${S.settings?.center_name || 'Inguraidhoo Health Center'}.</p>
+    <div class="auth-feats"><div>${icon('package')} Inventory with batch &amp; expiry tracking</div><div>${icon('stethoscope')} Equipment register &amp; service history</div><div>${icon('calendar-days')} Weekly duty rosters &amp; leave balances</div></div></div>
+    <div class="small" style="color:#8CC7BF;display:flex;gap:8px;align-items:center">${icon('shield-check')} Secure sign-in for health centre staff</div></div>`.s;
+  w.appendChild(main);
+}
 async function renderAuth() {
   const root = $('#root');
   let setup = { needed: false };
   try { setup = await GET('/setup'); } catch (e) {
     root.innerHTML = html`<div class="auth-wrap"><div class="auth-card"><div class="brand-mark"><img src="/img/ihc-logo.png" alt="Inguraidhoo Health Center logo"></div>
-      <h1>Cannot reach the server</h1><p class="muted">${e.message}</p><button class="btn primary" data-reload>Try again</button></div></div>`.s;
+      <h1>Cannot reach the server</h1><p class="muted">${e.message}</p><button class="btn primary" data-reload>Try again</button></div></div>`.s; wrapAuth();
     return;
   }
   const center = setup.center || 'Inguraidhoo Health Center';
@@ -261,7 +295,7 @@ async function renderAuth() {
         <div><label>Confirm password</label><input name="password2" type="password" required minlength="8" autocomplete="new-password"></div>
         <div id="err" class="err hidden"></div>
         <button class="btn primary">Create admin account</button>
-      </form></div></div>`.s;
+      </form></div></div>`.s; wrapAuth();
     $('#f').onsubmit = async (e) => {
       e.preventDefault();
       const d = formData(e.target);
@@ -285,7 +319,7 @@ async function renderAuth() {
       <div id="err" class="err hidden"></div>
       <button class="btn primary">Sign in</button>
       <p class="small muted">Forgot your password? Ask the administrator to reset it.</p>
-    </form></div></div>`.s;
+    </form></div></div>`.s; wrapAuth();
   $('#f').onsubmit = async (e) => {
     e.preventDefault();
     const btn = $('button', e.target);
@@ -310,7 +344,7 @@ function renderForcePassword() {
       <div id="err" class="err hidden"></div>
       <button class="btn primary">Save password</button>
       <a href="#" id="lo" class="small">Sign out</a>
-    </form></div></div>`.s;
+    </form></div></div>`.s; wrapAuth();
   $('#lo').onclick = (e) => { e.preventDefault(); logout(); };
   $('#f').onsubmit = async (e) => {
     e.preventDefault();
@@ -327,7 +361,7 @@ function renderForcePassword() {
 
 async function logout() {
   try { await POST('/logout'); } catch {}
-  setToken(null); S.user = null; S.meta = null; itemCache = null;
+  setToken(null); S.user = null; S.meta = null; itemCache = null; dashCache = null;
   location.hash = '';
   render();
 }
@@ -336,47 +370,135 @@ async function logout() {
 // Shell & router
 // ---------------------------------------------------------------------------
 const NAV = [
-  { group: null, items: [
-    ['dashboard', '▦', 'Dashboard', null],
-    ['items', '◫', 'Stock items', 'stock_view'],
-    ['receive', '⤓', 'Receive stock', 'stock_manage'],
-    ['issue', '⤒', 'Issue stock', 'stock_issue'],
-    ['movements', '≡', 'Transactions', 'stock_view'],
+  { group: 'Overview', items: [
+    ['dashboard', 'layout-dashboard', 'Dashboard', null],
+    ['alerts', 'bell', 'Alerts', null],
   ] },
-  { group: 'Equipment', items: [['assets', '⚙', 'Equipment register', 'equipment_view']] },
-  { group: 'Duty roster', items: [
-    ['roster/hca', '◷', 'Health Care Attendants & Drivers', 'roster:hca'],
-    ['roster/nurses', '◷', 'Nurses', 'roster:nurses'],
-    ['roster/doctors', '◷', 'CSO', 'roster:doctors'],
-    ['leave', '✈', 'Leave balance', 'leave_view'],
+  { group: 'Inventory Management', items: [
+    ['items', 'package', 'Stock items', 'stock_view'],
+    ['receive', 'arrow-down-to-line', 'Receive stock', 'stock_manage'],
+    ['issue', 'arrow-up-from-line', 'Issue stock', 'stock_issue'],
+    ['movements', 'arrow-left-right', 'Transactions', 'stock_view'],
   ] },
-  { group: 'Reports', items: [['reports', '▤', 'Reports', 'reports']] },
-  { group: 'Manage', items: [
-    ['suppliers', '⌂', 'Suppliers', 'stock_view'],
-    ['settings', '⚑', 'Settings & users', 'settings'],
-    ['account', '☺', 'My account', null],
+  { group: 'Equipment Management', items: [['assets', 'stethoscope', 'Equipment register', 'equipment_view']] },
+  { group: 'Duty Roster', items: [
+    ['roster/hca', 'calendar-days', 'Health Care Attendants & Drivers', 'roster:hca'],
+    ['roster/nurses', 'calendar-days', 'Nurses', 'roster:nurses'],
+    ['roster/doctors', 'calendar-days', 'CSO', 'roster:doctors'],
+    ['leave', 'plane', 'Leave balance', 'leave_view'],
+  ] },
+  { group: 'Reports', items: [['reports', 'chart-column', 'Reports & analytics', 'reports']] },
+  { group: 'Administration', items: [
+    ['suppliers', 'truck', 'Suppliers', 'stock_view'],
+    ['settings', 'settings', 'Settings & users', 'settings'],
   ] },
 ];
+const NAV_EXTRA = [['account', 'user-round', 'My account', null]];
 
 const navAllowed = (n) => (String(n[3]).startsWith('roster:') ? canRoster(n[3].slice(7)) : can(n[3]));
+const initials = (name) => String(name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+const lsGet = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const roleName = () => (S.user.is_admin ? 'Administrator' : (S.user.designation || 'Staff'));
+const LONG_DATE = (iso) => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+const mvTime = () => new Intl.DateTimeFormat('en-GB', { timeZone: 'Indian/Maldives', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date());
+
 function renderShell() {
   const center = S.settings.center_name || 'Inguraidhoo Health Center';
-  $('#root').innerHTML = html`<div class="app">
-    <aside class="sidebar" id="sb">
-      <div class="brand"><div class="brand-mark"><img src="/img/ihc-logo.png" alt="Inguraidhoo Health Center logo"></div><div><div class="brand-name">${center}</div><div class="brand-sub">Inventory &amp; duty roster</div></div></div>
-      <nav class="nav">${NAV.filter((g) => g.items.some(navAllowed)).map((g) => html`${g.group ? html`<div class="nav-label">${g.group}</div>` : ''}${g.items.filter(navAllowed).map((n) =>
-        html`<a href="#/${n[0]}" data-nav="${n[0]}"><span class="ico">${n[1]}</span>${n[2]}${n[0] === 'dashboard' ? raw('<span class="badge bad hidden" id="alertCount"></span>') : ''}</a>`)}`)}</nav>
-      <div class="sidebar-foot"><div class="who">${S.user.full_name}</div><div class="small" style="opacity:.75">${S.user.is_admin ? 'Administrator' : (S.user.designation || 'Staff')}</div>
-        <a href="#" id="logout" class="small">Sign out</a></div>
+  const closedGroups = lsGet('ihc_nav_closed', []);
+  const rosterHref = `#/roster/${firstRoster() || 'hca'}`;
+  const inv = can('stock_view') ? '#/items' : can('equipment_view') ? '#/assets' : null;
+  $('#root').innerHTML = html`<div class="app ${lsGet('ihc_sb_collapsed', false) ? 'collapsed' : ''}" id="app">
+    <aside class="sidebar" id="sb" aria-label="Main menu">
+      <div class="brand"><div class="brand-mark"><img src="/img/ihc-logo.png" alt="Inguraidhoo Health Center logo"></div>
+        <div class="brand-text"><div class="brand-name">${center}</div><div class="brand-sub">Inventory &amp; duty roster</div></div></div>
+      <nav class="nav">${NAV.filter((g) => g.items.some(navAllowed)).map((g) => html`<div class="nav-group ${closedGroups.includes(g.group) ? 'closed' : ''}" data-group="${g.group}">
+        <button type="button" class="nav-label" aria-expanded="${closedGroups.includes(g.group) ? 'false' : 'true'}"><span>${g.group}</span>${icon('chevron-down')}</button>
+        <div class="nav-items"><div>${g.items.filter(navAllowed).map((n) => html`<a href="#/${n[0]}" data-nav="${n[0]}" title="${n[2]}">${icon(n[1])}<span class="nav-text">${n[2]}</span>${n[0] === 'alerts' ? raw('<span class="count hidden" data-count></span><span class="dot" data-dot></span>') : ''}</a>`)}</div></div></div>`)}</nav>
+      <div class="sidebar-foot">
+        <a class="me" href="#/account" data-nav="account" title="My account"><span class="avatar">${initials(S.user.full_name)}</span><div><div class="who">${S.user.full_name}</div><div class="role">${roleName()}</div></div></a>
+        <div class="foot-actions">
+          ${can('settings') ? html`<a href="#/settings" class="fa" title="Settings" aria-label="Settings">${icon('settings')}</a>` : ''}
+          <button type="button" class="fa" id="sbTheme" title="Light / dark mode" aria-label="Light / dark mode">${icon('sun')}</button>
+          <button type="button" class="fa" id="logout" title="Sign out" aria-label="Sign out">${icon('log-out')}</button>
+          <button type="button" class="fa collapse-btn" id="collapse" title="Collapse menu" aria-label="Collapse menu">${icon('chevrons-left')}</button>
+        </div>
+      </div>
     </aside>
+    <div class="scrim" id="scrim"></div>
     <div class="main">
-      <div class="topbar"><button id="menu" aria-label="Menu">☰</button><strong>${center}</strong></div>
-      <div class="content" id="view"></div>
+      <header class="topbar">
+        <button class="icon-btn tb-menu-btn" id="menu" aria-label="Open menu">${icon('menu')}</button>
+        <div class="tb-title"><strong id="tbTitle">Dashboard</strong><span id="tbSub">${center}</span></div>
+        <div class="spacer"></div>
+        <div class="tb-clock" title="Maldives time">${icon('clock')}<span class="tb-date">${fmtDate(today())} ·</span><strong id="clock">${mvTime()}</strong></div>
+        <button class="icon-btn" id="themeBtn" aria-label="Switch light / dark mode" title="Light / dark mode">${icon('moon')}</button>
+        <button class="icon-btn" id="bell" aria-label="Notifications" title="Notifications">${icon('bell')}<span class="bubble hidden" data-count></span></button>
+        <button class="tb-profile" id="prof" aria-label="Account menu"><span class="avatar">${initials(S.user.full_name)}</span><span class="pname">${S.user.full_name}</span>${icon('chevron-down')}</button>
+      </header>
+      <main class="content" id="view"></main>
     </div>
+    <nav class="bottom-nav" aria-label="Quick menu">
+      <a href="#/dashboard" data-bn="dashboard">${icon('house')}<span>Home</span></a>
+      ${inv ? html`<a href="${inv}" data-bn="inventory">${icon('package')}<span>Inventory</span></a>` : html`<a href="#/account" data-bn="account">${icon('user-round')}<span>Account</span></a>`}
+      ${canAnyRoster() ? html`<a href="${rosterHref}" data-bn="roster">${icon('calendar-days')}<span>Roster</span></a>` : html`<a href="#/reports" data-bn="reports">${icon('chart-column')}<span>Reports</span></a>`}
+      <a href="#/alerts" data-bn="alerts">${icon('bell')}<span>Alerts</span><span class="bubble hidden" data-count></span></a>
+      <button type="button" id="more">${icon('ellipsis')}<span>More</span></button>
+    </nav>
   </div>`.s;
-  $('#logout').onclick = (e) => { e.preventDefault(); logout(); };
-  $('#menu').onclick = () => $('#sb').classList.toggle('open');
+  const sb = $('#sb'), scrim = $('#scrim');
+  const openMenu = (on) => { sb.classList.toggle('open', on); scrim.classList.toggle('on', on); };
+  $('#menu').onclick = () => openMenu(true);
+  $('#more').onclick = () => openMenu(true);
+  scrim.onclick = () => openMenu(false);
+  $('#logout').onclick = () => logout();
+  $('#collapse').onclick = () => { const c = !$('#app').classList.contains('collapsed'); $('#app').classList.toggle('collapsed', c); lsSet('ihc_sb_collapsed', c); $('#collapse').innerHTML = svgIcon(c ? 'chevrons-right' : 'chevrons-left'); };
+  if ($('#app').classList.contains('collapsed')) $('#collapse').innerHTML = svgIcon('chevrons-right');
+  $$('.nav-label').forEach((b) => b.onclick = () => {
+    const g = b.parentElement; g.classList.toggle('closed'); b.setAttribute('aria-expanded', String(!g.classList.contains('closed')));
+    lsSet('ihc_nav_closed', $$('.nav-group.closed').map((x) => x.dataset.group));
+  });
+  sb.addEventListener('click', (e) => { if (e.target.closest('a')) openMenu(false); });
+  const themeIcon = () => { const ic = svgIcon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon'); $('#themeBtn').innerHTML = ic; $('#sbTheme').innerHTML = ic; };
+  themeIcon();
+  $('#themeBtn').onclick = $('#sbTheme').onclick = () => { setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); themeIcon(); };
+  S.themeIcon = themeIcon;
+  $('#bell').onclick = (e) => { e.stopPropagation(); togglePopover('bell'); };
+  $('#prof').onclick = (e) => { e.stopPropagation(); togglePopover('prof'); };
+  clearInterval(S.clockTimer);
+  S.clockTimer = setInterval(() => { const c = $('#clock'); if (c) c.textContent = mvTime(); else clearInterval(S.clockTimer); }, 15000);
 }
+
+// Small drop-down panels under the top bar (notifications, account)
+function togglePopover(kind) {
+  const old = $('.popover');
+  if (old) { const same = old.dataset.kind === kind; old.remove(); if (same) return; }
+  const p = document.createElement('div');
+  p.className = 'popover'; p.dataset.kind = kind;
+  if (kind === 'prof') {
+    p.innerHTML = html`<div class="pop-head"><span class="avatar">${initials(S.user.full_name)}</span><div><strong>${S.user.full_name}</strong><div class="small muted">${roleName()} · ${S.user.username}</div></div></div>
+      <div class="menu"><a href="#/account">${icon('user-round')} My account &amp; password</a>${can('settings') ? html`<a href="#/settings">${icon('settings')} Settings</a>` : ''}
+      <button type="button" data-theme-toggle>${icon('palette')} ${document.documentElement.dataset.theme === 'dark' ? 'Light mode' : 'Dark mode'}</button>
+      <button type="button" data-logout>${icon('log-out')} Sign out</button></div>`.s;
+  } else {
+    p.innerHTML = html`<div class="pop-head"><strong>Notifications</strong><span class="spacer" style="flex:1"></span><span class="small muted" id="popN"></span></div>
+      <div class="dash-notes" id="popBody"><div class="skel-rows"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div></div>
+      <div class="pop-foot"><a href="#/alerts">View all alerts</a></div>`.s;
+    getDash().then((d) => {
+      const notes = buildNotes(d, null);
+      $('#popN', p).textContent = notes.length ? `${notes.length} active` : '';
+      $('#popBody', p).innerHTML = notesHtml(notes.slice(0, 6)).s;
+    }).catch((e) => { $('#popBody', p).innerHTML = html`<div class="err" style="margin:10px">${e.message}</div>`.s; });
+  }
+  document.body.appendChild(p);
+  p.addEventListener('click', (e) => {
+    if (e.target.closest('[data-logout]')) logout();
+    if (e.target.closest('[data-theme-toggle]')) { setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); S.themeIcon?.(); }
+    if (e.target.closest('a, button')) p.remove();
+  });
+}
+document.addEventListener('click', (e) => { const p = $('.popover'); if (p && !p.contains(e.target)) p.remove(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('.popover')?.remove(); $('#sb')?.classList.remove('open'); $('#scrim')?.classList.remove('on'); } });
 
 function parseHash() {
   const h = location.hash.replace(/^#\/?/, '');
@@ -385,19 +507,54 @@ function parseHash() {
   return { page: parts[0] || 'dashboard', id: parts[1], query: new URLSearchParams(qs || '') };
 }
 
+// Placeholder shown while a page loads
+const skeleton = () => `<div class="skel-page"><div><div class="skel skel-head"></div></div><div class="skel skel-sub"></div>
+  <div class="skel-stats"><div class="skel"></div><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>
+  <div class="panel"><div class="skel-rows">${'<div class="skel"></div>'.repeat(7)}</div></div></div>`;
+
+// On phones, ordinary tables are shown as cards: each cell gets its column name as a label.
+const NO_CARDS = 'table.roster, table.staff-edit, table.access-roster, .roster-legend table, .no-cards';
+function cardify(root) {
+  for (const t of $$('table', root)) {
+    if (t.matches(NO_CARDS) || t.closest('.roster-legend, .no-cards')) continue;
+    const heads = $$('thead th', t).map((th) => (th.firstChild?.nodeType === 3 ? th.firstChild.textContent : th.textContent).trim());
+    for (const tr of $$('tbody tr, tfoot tr', t)) {
+      let col = 0;
+      const foot = tr.parentElement.tagName === 'TFOOT';
+      for (const td of tr.children) {
+        if (!td.hasAttribute('data-label')) td.setAttribute('data-label', foot ? '' : heads[col] || '');
+        if (td.querySelector('input, select, textarea')) td.classList.add('stack');
+        col += td.colSpan || 1;
+      }
+    }
+    t.classList.add('cardify');
+  }
+}
+let cardTimer;
+const viewObserver = new MutationObserver(() => { cancelAnimationFrame(cardTimer); cardTimer = requestAnimationFrame(() => { const v = $('#view'); if (v) cardify(v); }); });
+
 const PAGES = {};
 async function route() {
   if (!S.user) return;
   const { page, id, query } = parseHash();
-  $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === page || a.dataset.nav === `${page}/${id || 'hca'}`));
-  $('#sb')?.classList.remove('open');
+  const key = page === 'roster' ? `roster/${id || 'hca'}` : page;
+  $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === key));
+  const bn = { dashboard: 'dashboard', items: 'inventory', receive: 'inventory', issue: 'inventory', movements: 'inventory', assets: 'inventory', roster: 'roster', leave: 'roster', alerts: 'alerts', reports: 'reports', account: 'account' }[page];
+  $$('[data-bn]').forEach((a) => a.classList.toggle('active', a.dataset.bn === bn));
+  $('#sb')?.classList.remove('open'); $('#scrim')?.classList.remove('on');
+  $('.popover')?.remove();
   const view = $('#view');
   if (!view) return;
-  view.innerHTML = '<div class="muted">Loading…</div>';
+  const navItem = [...NAV.flatMap((g) => g.items), ...NAV_EXTRA].find((n) => n[0] === key);
+  const grp = NAV.find((g) => g.items.some((n) => n[0] === key));
+  $('#tbTitle').textContent = navItem ? navItem[2] : 'Dashboard';
+  $('#tbSub').textContent = grp && grp.group !== 'Overview' ? grp.group : (S.settings.center_name || 'Inguraidhoo Health Center');
+  document.title = `${navItem ? navItem[2] : 'Dashboard'} · IHC`;
+  view.innerHTML = skeleton();
+  view.style.animation = 'none'; void view.offsetWidth; view.style.animation = '';
   const fn = PAGES[page] || PAGES.dashboard;
-  const navItem = NAV.flatMap((g) => g.items).find((n) => n[0] === (page === 'roster' ? `roster/${id || 'hca'}` : page));
   if (navItem && !navAllowed(navItem)) {
-    view.innerHTML = html`<div class="panel panel-body"><div class="err">You do not have access to this page. Ask an administrator if you need it.</div></div>`.s;
+    view.innerHTML = html`<div class="panel"><div class="empty"><strong>You do not have access to this page</strong>Ask an administrator if you need it.</div></div>`.s;
     return;
   }
   try {
@@ -405,6 +562,11 @@ async function route() {
   } catch (e) {
     view.innerHTML = html`<div class="panel panel-body"><div class="err">${e.message}</div></div>`.s;
   }
+  const ph = $('.page-head', view);
+  if (ph && navItem && !$('.ph-ico', ph)) ph.insertAdjacentHTML('afterbegin', `<span class="ph-ico">${svgIcon(navItem[1])}</span>`);
+  cardify(view);
+  viewObserver.disconnect();
+  viewObserver.observe(view, { childList: true, subtree: true });
   window.scrollTo(0, 0);
 }
 
@@ -420,12 +582,20 @@ async function render() {
   route();
   refreshAlertCount();
 }
+
+// Dashboard figures, shared by the dashboard, alerts page and the bell (kept for 30 s to save database work)
+let dashCache = null;
+async function getDash(force = false) {
+  if (!force && dashCache && Date.now() - dashCache.at < 30000) return dashCache.data;
+  const data = await GET('/dashboard');
+  dashCache = { at: Date.now(), data };
+  return data;
+}
 async function refreshAlertCount() {
   try {
-    const d = await GET('/dashboard');
-    const n = d.totals.alerts;
-    const el = $('#alertCount');
-    if (el) { el.textContent = n; el.classList.toggle('hidden', !n); }
+    const n = buildNotes(await getDash(true), null).filter((x) => x.level !== 'info').length;
+    $$('[data-count]').forEach((el) => { el.textContent = n > 99 ? '99+' : n; el.classList.toggle('hidden', !n); });
+    $$('[data-dot]').forEach((el) => el.classList.toggle('on', !!n));
   } catch {}
 }
 window.addEventListener('hashchange', route);
@@ -447,8 +617,8 @@ function printHeader(title, sub = '') {
 // ---------------------------------------------------------------------------
 // Duty roster leave for one day, by leave type (opened from the dashboard box)
 async function leaveModal(date) {
-  const m = modal('Staff on leave or off', html`<div class="leave-nav"><button class="btn small" data-day="-1">‹ Previous day</button>
-      <input type="date" id="lvDate" value="${date}"><button class="btn small" data-day="1">Next day ›</button><button class="btn small" data-day="0">Today</button></div>
+  const m = modal('Staff on leave or off', html`<div class="leave-nav"><button class="btn small" data-day="-1">${icon('chevron-left')} Previous day</button>
+      <input type="date" id="lvDate" value="${date}"><button class="btn small" data-day="1">Next day ${icon('chevron-right')}</button><button class="btn small" data-day="0">Today</button></div>
     <div id="lvBody"><div class="muted">Loading…</div></div>`, { wide: true });
   const load = async (day) => {
     $('#lvDate', m.el).value = day;
@@ -468,97 +638,144 @@ async function leaveModal(date) {
   $('#lvDate', m.el).onchange = (e) => e.target.value && load(e.target.value);
   load(date);
 }
-// Small line icons for the dashboard (drawn here, no outside files)
-const ICON = {
-  staff: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9"/><path d="M16 3.1a4 4 0 0 1 0 7.8"/>',
-  duty: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="m9 16 2 2 4-4"/>',
-  box: '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
-  tool: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/>',
-  roster: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01"/>',
-  boxes: '<path d="M7 11 3 13v5l4 2 4-2v-5z"/><path d="m17 11-4 2v5l4 2 4-2v-5z"/><path d="m12 2-4 2v5l4 2 4-2V4z"/>',
-  monitor: '<rect x="2" y="3" width="15" height="12" rx="2"/><path d="M6 21h7M9.5 15v6"/><circle cx="19" cy="6" r="2.5"/>',
-  leave: '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>',
-  alert: '<path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3z"/><path d="M12 9v4M12 17h.01"/>',
-  ok: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
-};
-const icon = (k) => raw(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg>`);
+
+// Important notifications, most urgent first. d = /dashboard data, lv = /roster-leave data (optional)
+function buildNotes(d, lv) {
+  const t = d.totals, notes = [];
+  const seeStock = can('stock_view'), seeEquip = can('equipment_view');
+  const note = (level, ic, text, href, id) => notes.push({ level, ic, text, href, id });
+  if (seeStock && t.out_of_stock) note('bad', 'package', `${t.out_of_stock} item${t.out_of_stock === 1 ? ' is' : 's are'} out of stock`, '#/items?status=out');
+  if (seeStock && t.expired_batches) note('bad', 'triangle-alert', `${t.expired_batches} expired batch${t.expired_batches === 1 ? '' : 'es'} still in stock`, '#/reports?tab=expiry');
+  if (seeStock && t.low_stock) note('warn', 'package', `${t.low_stock} item${t.low_stock === 1 ? ' is' : 's are'} at or below the reorder level`, '#/items?status=low');
+  if (seeStock && t.expiring_batches) note('warn', 'hourglass', `${t.expiring_batches} batch${t.expiring_batches === 1 ? '' : 'es'} expiring in the next ${d.warn_days} days`, '#/reports?tab=expiry');
+  if (seeEquip && d.assets.needs_attention) note('warn', 'wrench', `${d.assets.needs_attention} equipment under repair or out of order`, '#/assets?status=under_repair');
+  if (seeEquip && d.assets.service_due) note('warn', 'wrench', `${d.assets.service_due} equipment due for service in 30 days`, '#/assets?service_due=1');
+  if (lv && lv.total) note('info', 'plane', `${lv.total} staff on leave or off today — ${Object.entries(lv.counts).map(([c, n]) => `${c} ${n}`).join(' · ')}`, null, 'leaveNote');
+  return notes;
+}
+const LEVEL_WORD = { bad: 'Critical', warn: 'Warning', info: 'Information' };
+const notesHtml = (notes) => (notes.length ? html`${notes.map((n) => html`<${raw(n.href ? 'a' : 'button type="button"')} class="dnote ${n.level}" ${n.href ? raw(`href="${n.href}"`) : ''} ${n.id ? raw(`data-note="${n.id}"`) : ''}><span class="dnicon">${icon(n.ic)}</span><span><span class="lvl">${LEVEL_WORD[n.level]}</span>${n.text}</span><span class="dngo">${icon('chevron-right')}</span></${raw(n.href ? 'a' : 'button')}>`)}`
+  : html`<div class="dnote ok"><span class="dnicon">${icon('circle-check')}</span><span><strong>All clear</strong><br><span class="small muted">Nothing needs attention right now.</span></span></div>`);
+
+const greeting = () => { const h = +new Intl.DateTimeFormat('en-GB', { timeZone: 'Indian/Maldives', hour: 'numeric', hour12: false }).format(new Date()); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; };
+const SHIFT_LABEL = { M: 'Morning', E: 'Evening', N: 'Night', F: 'Friday' };
+const TYPE_ICON = { receive: 'arrow-down-to-line', issue: 'arrow-up-from-line', adjust: 'sliders-horizontal', dispose: 'trash-2', return: 'undo-2' };
 
 PAGES.dashboard = async (view) => {
   const seeStock = can('stock_view'), seeEquip = can('equipment_view'), seeRoster = canAnyRoster(), rosterHref = `#/roster/${firstRoster() || 'hca'}`;
-  const [d, lv] = await Promise.all([GET('/dashboard'), seeRoster ? GET('/roster-leave').catch(() => null) : null]);
+  const [d, lv] = await Promise.all([getDash(true), seeRoster ? GET('/roster-leave').catch(() => null) : null]);
+  refreshAlertCount();
   const t = d.totals;
-  const expired = d.expiring.filter((e) => e.days_left < 0);
-  const soon = d.expiring.filter((e) => e.days_left >= 0);
-  const longDay = new Date(today() + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-  const dutySub = lv && lv.on_duty ? ['M', 'E', 'N', 'F'].filter((c) => lv.duty_counts[c]).map((c) => `${c} ${lv.duty_counts[c]}`).concat(
-    Object.keys(lv.duty_counts).filter((c) => !['M', 'E', 'N', 'F'].includes(c)).map((c) => `${c} ${lv.duty_counts[c]}`)).join(' · ') : '';
-  // Important notifications, most urgent first
-  const notes = [];
-  const note = (level, ic, text, href, id) => notes.push({ level, ic, text, href, id });
-  if (seeStock && t.out_of_stock) note('bad', 'box', `${t.out_of_stock} item${t.out_of_stock === 1 ? ' is' : 's are'} out of stock`, '#/items?status=out');
-  if (seeStock && t.expired_batches) note('bad', 'alert', `${t.expired_batches} expired batch${t.expired_batches === 1 ? '' : 'es'} still in stock`, '#/reports?tab=expiry');
-  if (seeStock && t.low_stock) note('warn', 'box', `${t.low_stock} item${t.low_stock === 1 ? ' is' : 's are'} at or below the reorder level`, '#/items?status=low');
-  if (seeStock && t.expiring_batches) note('warn', 'alert', `${t.expiring_batches} batch${t.expiring_batches === 1 ? '' : 'es'} expiring in the next ${d.warn_days} days`, '#/reports?tab=expiry');
-  if (seeEquip && d.assets.needs_attention) note('warn', 'tool', `${d.assets.needs_attention} equipment under repair or out of order`, '#/assets?status=under_repair');
-  if (seeEquip && d.assets.service_due) note('warn', 'tool', `${d.assets.service_due} equipment due for service in 30 days`, '#/assets?service_due=1');
-  if (lv && lv.total) note('info', 'leave', `${lv.total} staff on leave or off today — ${Object.entries(lv.counts).map(([c, n]) => `${c} ${n}`).join(' · ')}`, null, 'leaveNote');
+  const notes = buildNotes(d, lv);
+  const first = String(S.user.full_name || '').split(/\s+/)[0];
+  // Summary figures in the header card
+  const figs = seeStock ? [
+    ['#/items', 'package', 'Stock items', fmtNum(t.items), 'active items'],
+    [null, 'wallet', 'Inventory value', fmtMoney(t.stock_value).replace('MVR ', ''), 'MVR, usable stock'],
+    ['#/items?status=low', 'trending-down', 'Low stock', fmtNum(t.low_stock), 'at or below reorder level'],
+    ['#/items?status=out', 'circle-x', 'Out of stock', fmtNum(t.out_of_stock), 'need restocking'],
+  ] : [
+    seeRoster ? [rosterHref, 'users', 'Total staff', lv ? lv.staff_total : '–', 'on the duty rosters'] : null,
+    seeRoster ? [rosterHref, 'calendar-check', 'On duty today', lv ? lv.on_duty : '–', 'working a shift'] : null,
+    seeRoster ? [null, 'plane', 'On leave / off', lv ? lv.total : '–', 'today'] : null,
+    seeEquip ? ['#/assets', 'stethoscope', 'Equipment', d.assets.total, 'registered'] : null,
+  ].filter(Boolean);
+  const quick = [
+    ['receive', '#/receive', 'arrow-down-to-line', 'Receive stock', can('stock_manage')],
+    ['issue', '#/issue', 'arrow-up-from-line', 'Issue stock', can('stock_issue')],
+    ['items', '#/items', 'package', 'Stock items', seeStock],
+    ['assets', '#/assets', 'stethoscope', 'Equipment register', seeEquip],
+    ['roster', rosterHref, 'calendar-days', 'Duty roster', seeRoster],
+    ['reports', '#/reports', 'chart-column', 'Reports', can('reports')],
+  ].filter((q) => q[4]);
+  const stats = [
+    seeStock ? ['tone-warn', 'hourglass', 'Expiring soon', t.expiring_batches, `batches · next ${d.warn_days} days`, '#/reports?tab=expiry'] : null,
+    seeStock ? ['tone-bad', 'triangle-alert', 'Expired in stock', t.expired_batches, 'batches to dispose', '#/reports?tab=expiry'] : null,
+    seeEquip ? ['tone-teal', 'stethoscope', 'Registered equipment', d.assets.total, d.assets.needs_attention ? `${d.assets.needs_attention} need attention` : 'All working', '#/assets'] : null,
+    seeRoster && seeStock ? ['tone-info', 'users', 'Total staff', lv ? lv.staff_total : '–', 'on the duty rosters', rosterHref] : null,
+    seeRoster && seeStock ? ['tone-ok', 'calendar-check', 'On duty today', lv ? lv.on_duty : '–', 'working a shift', rosterHref] : null,
+    seeRoster ? ['tone-teal', 'plane', 'On leave / off', lv ? lv.total : '–', lv && lv.total ? Object.entries(lv.counts).map(([c, n]) => `${c} ${n}`).join(' · ') : 'Nobody today', 'leave'] : null,
+    seeEquip ? ['tone-warn', 'wrench', 'Service due', d.assets.service_due, 'in the next 30 days', '#/assets?service_due=1'] : null,
+  ].filter(Boolean).slice(0, 6);
+  // Monthly activity (last 6 months)
+  const months = []; for (let i = 5; i >= 0; i--) { const x = new Date(today().slice(0, 7) + '-01T00:00:00Z'); x.setUTCMonth(x.getUTCMonth() - i); months.push(x.toISOString().slice(0, 7)); }
+  const mm = Object.fromEntries((d.monthly || []).map((r) => [r.month, r]));
+  const peak = Math.max(1, ...months.map((k) => Math.max(mm[k]?.receipts || 0, mm[k]?.issues || 0)));
+  // Roster coverage by shift
+  const dc = lv ? lv.duty_counts : {};
+  const shiftKeys = ['M', 'E', 'N', 'F'].filter((c) => dc[c]).concat(Object.keys(dc).filter((c) => !['M', 'E', 'N', 'F'].includes(c)));
+  const onDuty = lv ? lv.on_duty : 0;
+  const lowList = d.low_stock.slice(0, 5);
+  const expList = [...d.expiring.filter((e) => e.days_left < 0), ...d.expiring.filter((e) => e.days_left >= 0)].slice(0, 5);
+
   view.innerHTML = html`
-    <div class="page-head"><div><h1>Overview Dashboard</h1><div class="muted">${longDay} · ${S.settings.center_name}</div></div>
-      <div class="spacer"></div>
-      <div class="btn-row">${can('stock_manage') ? html`<a class="btn" href="#/receive">⤓ Receive stock</a>` : ''}${can('stock_issue') ? html`<a class="btn primary" href="#/issue">⤒ Issue stock</a>` : ''}</div></div>
-    <div class="dash-stats">
-      ${seeRoster ? html`<a class="dstat teal" href="${rosterHref}"><span class="dicon">${icon('staff')}</span><div class="dnum">${lv ? lv.staff_total : '–'}</div><div class="dlabel">Total Staff</div><div class="dsub">On the duty rosters</div></a>
-      <a class="dstat blue" href="${rosterHref}"><span class="dicon">${icon('duty')}</span><div class="dnum">${lv ? lv.on_duty : '–'}</div><div class="dlabel">On Duty Today</div><div class="dsub">${dutySub || 'No shifts entered for today'}</div></a>` : ''}
-      ${seeStock ? html`<a class="dstat amber" href="#/items?status=low"><span class="dicon">${icon('box')}</span><div class="dnum">${t.low_stock}</div><div class="dlabel">Low Stock Items</div><div class="dsub">${t.out_of_stock ? `${t.out_of_stock} out of stock` : `${fmtNum(t.items)} active item${t.items === 1 ? '' : 's'}`}</div></a>` : ''}
-      ${seeEquip ? html`<a class="dstat violet" href="#/assets"><span class="dicon">${icon('tool')}</span><div class="dnum">${d.assets.total}</div><div class="dlabel">Registered Equipment</div><div class="dsub">${d.assets.needs_attention ? `${d.assets.needs_attention} need attention` : 'All working'}</div></a>` : ''}
-      ${lv ? html`<button type="button" class="dstat rose" id="leaveKpi"><span class="dicon">${icon('leave')}</span><div class="dnum">${lv.total}</div><div class="dlabel">On Leave / Off Today</div><div class="dsub">${lv.total ? Object.entries(lv.counts).map(([c, n]) => `${c} ${n}`).join(' · ') : 'Nobody on leave or off'}</div></button>` : ''}
+    <section class="dash-hero">
+      <div class="hero-top">
+        <div class="brand-mark"><img src="/img/ihc-logo.png" alt="Inguraidhoo Health Center logo"></div>
+        <div class="hero-hello"><div class="eyebrow">${S.settings.center_name}</div><h1>${greeting()}, ${first}</h1><p>${LONG_DATE(today())} · ${roleName()}</p></div>
+        <div class="hero-actions">${can('stock_manage') ? html`<a class="btn" href="#/receive">${icon('arrow-down-to-line')} Receive</a>` : ''}${can('stock_issue') ? html`<a class="btn primary" href="#/issue">${icon('arrow-up-from-line')} Issue stock</a>` : ''}</div>
+      </div>
+      ${figs.length ? html`<div class="hero-figs" style="--hf:${Math.min(figs.length, 4)}">${figs.map(([href, ic, label, v, sub]) => html`<${raw(href ? `a href="${href}"` : 'div')}><div class="hf-label">${icon(ic)} ${label}</div><div class="hf-val">${v}</div><div class="hf-sub">${sub}</div></${raw(href ? 'a' : 'div')}>`)}</div>` : ''}
+    </section>
+    ${quick.length ? html`<nav class="quick" aria-label="Quick actions">${quick.map(([, href, ic, label]) => html`<a href="${href}"><span class="qi">${icon(ic)}</span>${label}</a>`)}</nav>` : ''}
+    ${stats.length ? html`<div class="stat-grid">${stats.map(([tone, ic, label, v, sub, href]) => html`<${raw(href === 'leave' ? 'button type="button" data-leave' : `a href="${href}"`)} class="stat ${tone}">
+      <div class="st-top"><span class="st-label">${label}</span><span class="st-ico">${icon(ic)}</span></div><div class="st-val">${v}</div><div class="st-sub" title="${sub}">${sub}</div></${raw(href === 'leave' ? 'button' : 'a')}>`)}</div>` : ''}
+
+    <div class="dash-grid ${seeStock && seeRoster ? '' : 'even'}">
+      ${seeStock ? html`<div class="panel"><div class="panel-head"><h2>${icon('chart-column')} Monthly inventory activity</h2><span class="spacer"></span>
+          <div class="legend"><span><i style="background:var(--secondary)"></i>Receipts</span><span><i style="background:#0EA5E9"></i>Issues</span></div></div>
+        <div class="panel-body"><div class="chart" style="--n:6">${months.map((k) => html`<div class="col"><div class="bar rcv" style="height:${((mm[k]?.receipts || 0) / peak) * 100}%" data-v="${mm[k]?.receipts || 0} received"></div><div class="bar iss" style="height:${((mm[k]?.issues || 0) / peak) * 100}%" data-v="${mm[k]?.issues || 0} issued"></div></div>`)}</div>
+          <div class="chart-x" style="--n:6">${months.map((k) => html`<span class="${k === today().slice(0, 7) ? 'cur' : ''}">${MONTHS[+k.slice(5) - 1]}</span>`)}</div>
+          <div class="cover-meta" style="margin-top:14px"><span>This month: <strong>${fmtNum(t.receipts)}</strong> received · <strong>${fmtNum(t.issues)}</strong> issued</span><a href="#/movements">Transactions</a></div></div></div>` : ''}
+      ${seeRoster ? html`<div class="panel"><div class="panel-head"><h2>${icon('calendar-check')} Today's duty roster</h2><span class="spacer"></span><a class="small" href="${rosterHref}">Open roster ${icon('chevron-right')}</a></div>
+        <div class="panel-body">${lv ? html`
+          <div class="cover-meta"><span><strong>${onDuty}</strong> on duty of <strong>${lv.staff_total}</strong> staff</span><span><strong>${lv.total}</strong> on leave / off</span></div>
+          <div class="cover-bar">${shiftKeys.map((c) => html`<span class="sh-${SHIFT_LABEL[c] ? c : 'X'}" style="width:${lv.staff_total ? (dc[c] / lv.staff_total) * 100 : 0}%" title="${SHIFT_LABEL[c] || c}: ${dc[c]}"></span>`)}</div>
+          ${shiftKeys.length ? html`<div class="cover">${shiftKeys.map((c) => html`<div><div class="cv-code"><i class="sh-dot sh-${SHIFT_LABEL[c] ? c : 'X'}"></i>${c}</div><div class="cv-n">${dc[c]}</div><div class="cv-name">${SHIFT_LABEL[c] || 'Other shift'}</div></div>`)}</div>`
+            : html`<div class="empty" style="padding:20px">No shifts entered for today yet.</div>`}
+          <button type="button" class="btn small" data-leave style="margin-top:14px;width:100%">${icon('plane')} Who is on leave or off today</button>` : html`<div class="empty">Roster summary is not available.</div>`}</div></div>` : ''}
     </div>
-    <h2 class="dash-h">Main Modules</h2>
-    <div class="dash-mods">
-      ${seeRoster ? html`<a class="dmod" href="${rosterHref}"><span class="dmicon teal">${icon('roster')}</span><strong>Roster</strong><span>Weekly duty</span></a>` : ''}
-      ${seeStock ? html`<a class="dmod" href="#/items"><span class="dmicon amber">${icon('boxes')}</span><strong>Inventory</strong><span>Stock control</span></a>` : ''}
-      ${seeEquip ? html`<a class="dmod" href="#/assets"><span class="dmicon violet">${icon('monitor')}</span><strong>Equipment</strong><span>Asset register</span></a>` : ''}
+
+    <div class="dash-grid ${seeStock ? '' : 'even'}">
+      <div class="panel"><div class="panel-head"><h2>${icon('bell-ring')} Important notifications</h2><span class="spacer"></span><a class="small" href="#/alerts">All alerts ${icon('chevron-right')}</a></div>
+        <div class="dash-notes">${notesHtml(notes.slice(0, 5))}</div></div>
+      ${seeStock ? html`<div class="panel"><div class="panel-head"><h2>${icon('history')} Recent transactions</h2></div>
+        ${d.recent.length ? html`<div class="list">${d.recent.slice(0, 5).map((m) => html`<div class="list-row"><span class="lr-ico ${m.type}">${icon(TYPE_ICON[m.type] || 'arrow-left-right')}</span>
+          <div class="lr-main"><strong>${m.item}</strong><span>${TYPE_LABEL[m.type]} · ${m.department || m.supplier || m.reference || m.by_user || ''}</span></div>
+          <div class="lr-end">${m.qty > 0 ? '+' : ''}${fmtNum(m.qty)} ${m.unit}<span>${fmtDateTime(m.created_at)}</span></div></div>`)}</div>
+          <a class="view-all" href="#/movements">View all transactions ${icon('chevron-right')}</a>` : html`<div class="empty">No transactions yet. Start by adding items and receiving stock.</div>`}</div>` : ''}
     </div>
-    <h2 class="dash-h">Important Notifications</h2>
-    <div class="panel dash-notes">${notes.length ? notes.map((n) => html`<${raw(n.href ? 'a' : 'button type="button"')} class="dnote ${n.level}" ${n.href ? raw(`href="${n.href}"`) : ''} ${n.id ? raw(`id="${n.id}"`) : ''}><span class="dnicon">${icon(n.ic)}</span><span>${n.text}</span><span class="dngo">›</span></${raw(n.href ? 'a' : 'button')}>`)
-      : html`<div class="dnote ok"><span class="dnicon">${icon('ok')}</span><span>All clear — nothing needs attention.</span></div>`}</div>
-    ${seeStock ? html`<div class="grid grid-2" style="margin-top:18px">
-      <div class="panel">
-        <div class="panel-head"><h2>Reorder needed</h2><span class="spacer"></span><a href="#/reports?tab=reorder" class="small">Reorder list →</a></div>
-        ${d.low_stock.length ? html`<div class="table-wrap"><table><thead><tr><th>Item</th><th class="num">In stock</th><th class="num">Reorder at</th><th></th></tr></thead><tbody>
-          ${d.low_stock.map((i) => html`<tr class="clickable" data-href="#/items/${i.id}"><td>${i.name} <span class="muted small">${i.strength || ''}</span><div class="small muted">${i.code}</div></td>
-            <td class="num">${fmtNum(i.usable_stock)} ${i.unit}</td><td class="num">${fmtNum(i.reorder_level)}</td><td>${stockBadge(i)}</td></tr>`)}
-          </tbody></table></div>` : html`<div class="empty">All items are above their reorder level.</div>`}
-      </div>
-      <div class="panel">
-        <div class="panel-head"><h2>Expiry alerts</h2><span class="spacer"></span><a href="#/reports?tab=expiry" class="small">Expiry report →</a></div>
-        ${d.expiring.length ? html`<div class="table-wrap"><table><thead><tr><th>Item</th><th>Batch</th><th>Expiry</th><th class="num">Qty</th></tr></thead><tbody>
-          ${[...expired, ...soon].slice(0, 15).map((e) => html`<tr class="clickable" data-href="#/items/${e.item_id}"><td>${e.name}<div class="small muted">${e.code}</div></td><td>${e.batch_no || '—'}</td>
-            <td class="nowrap">${fmtDate(e.expiry_date)}<br>${expiryBadge(e.days_left)}</td><td class="num">${fmtNum(e.qty)} ${e.unit}</td></tr>`)}
-          </tbody></table></div>` : html`<div class="empty">Nothing expiring in the next ${d.warn_days} days.</div>`}
-      </div>
-      <div class="panel">
-        <div class="panel-head"><h2>Recent activity</h2><span class="spacer"></span><a href="#/movements" class="small">All transactions →</a></div>
-        ${d.recent.length ? html`<div class="table-wrap"><table><tbody>
-          ${d.recent.map((m) => html`<tr><td><span class="badge ${TYPE_BADGE[m.type]}">${TYPE_LABEL[m.type]}</span></td>
-            <td>${m.item}<div class="small muted">${m.department || m.supplier || m.reference || ''}</div></td>
-            <td class="num">${m.qty > 0 ? '+' : ''}${fmtNum(m.qty)} ${m.unit}</td>
-            <td class="small muted">${fmtDateTime(m.created_at)}<br>${m.by_user || ''}</td></tr>`)}
-          </tbody></table></div>` : html`<div class="empty">No transactions yet. Start by adding items and receiving stock.</div>`}
-      </div>
-      <div class="panel">
-        <div class="panel-head"><h2>This month</h2></div>
-        <div class="panel-body dash-month">
-          <a href="#/movements?type=receive&from=${today().slice(0, 8)}01"><span>Received</span><strong>${fmtNum(t.receipts)}</strong></a>
-          <a href="#/movements?type=issue&from=${today().slice(0, 8)}01"><span>Issued</span><strong>${fmtNum(t.issues)}</strong></a>
-          <div><span>Stock value</span><strong>${fmtMoney(t.stock_value)}</strong></div>
-          <a href="#/items"><span>Active items</span><strong>${fmtNum(t.items)}</strong></a>
-        </div>
-      </div>
+
+    ${seeStock ? html`<div class="dash-grid even">
+      <div class="panel"><div class="panel-head"><h2>${icon('trending-down')} Reorder needed</h2><span class="spacer"></span><span class="badge ${t.low_stock ? 'warn' : 'ok'}">${t.low_stock} item${t.low_stock === 1 ? '' : 's'}</span></div>
+        ${lowList.length ? html`<div class="list">${lowList.map((i) => html`<a class="list-row" href="#/items/${i.id}"><span class="lr-ico ${i.usable_stock <= 0 ? 'dispose' : 'adjust'}">${icon('package')}</span>
+          <div class="lr-main"><strong>${i.name} ${i.strength || ''}</strong><span>${i.code} · reorder at ${fmtNum(i.reorder_level)}</span></div>
+          <div class="lr-end">${fmtNum(i.usable_stock)} ${i.unit}<span>${stockBadge(i)}</span></div></a>`)}</div>
+          <a class="view-all" href="#/reports?tab=reorder">View all ${icon('chevron-right')}</a>` : html`<div class="empty">All items are above their reorder level.</div>`}</div>
+      <div class="panel"><div class="panel-head"><h2>${icon('hourglass')} Expiry alerts</h2><span class="spacer"></span><span class="badge ${t.expired_batches ? 'bad' : t.expiring_batches ? 'warn' : 'ok'}">${d.expiring.length} batch${d.expiring.length === 1 ? '' : 'es'}</span></div>
+        ${expList.length ? html`<div class="list">${expList.map((e) => html`<a class="list-row" href="#/items/${e.item_id}"><span class="lr-ico ${e.days_left < 0 ? 'dispose' : 'adjust'}">${icon('hourglass')}</span>
+          <div class="lr-main"><strong>${e.name}</strong><span>Batch ${e.batch_no || '—'} · ${fmtDate(e.expiry_date)}</span></div>
+          <div class="lr-end">${fmtNum(e.qty)} ${e.unit}<span>${expiryBadge(e.days_left)}</span></div></a>`)}</div>
+          <a class="view-all" href="#/reports?tab=expiry">View all ${icon('chevron-right')}</a>` : html`<div class="empty">Nothing expiring in the next ${d.warn_days} days.</div>`}</div>
     </div>` : ''}`.s;
-  $$('[data-href]', view).forEach((tr) => tr.onclick = () => { location.hash = tr.dataset.href; });
-  if ($('#leaveKpi', view)) $('#leaveKpi', view).onclick = () => leaveModal(today());
-  if ($('#leaveNote', view)) $('#leaveNote', view).onclick = () => leaveModal(today());
+  $$('[data-leave], [data-note="leaveNote"]', view).forEach((b) => b.onclick = () => leaveModal(today()));
+};
+
+// Alerts: every active notification in one place
+PAGES.alerts = async (view) => {
+  const seeRoster = canAnyRoster();
+  const [d, lv] = await Promise.all([getDash(true), seeRoster ? GET('/roster-leave').catch(() => null) : null]);
+  refreshAlertCount();
+  const notes = buildNotes(d, lv);
+  const by = (l) => notes.filter((n) => n.level === l);
+  view.innerHTML = html`<div class="page-head"><div><h1>Alerts</h1><div class="muted small">Stock, expiry, equipment and duty roster notices that need attention. Updated from the live records each time you open this page.</div></div></div>
+    <div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
+      <div class="stat tone-bad"><div class="st-top"><span class="st-label">Critical</span><span class="st-ico">${icon('circle-alert')}</span></div><div class="st-val">${by('bad').length}</div></div>
+      <div class="stat tone-warn"><div class="st-top"><span class="st-label">Warnings</span><span class="st-ico">${icon('triangle-alert')}</span></div><div class="st-val">${by('warn').length}</div></div>
+      <div class="stat tone-info"><div class="st-top"><span class="st-label">Information</span><span class="st-ico">${icon('info')}</span></div><div class="st-val">${by('info').length}</div></div>
+    </div>
+    <div class="panel"><div class="dash-notes">${notesHtml(notes)}</div></div>`.s;
+  $$('[data-note="leaveNote"]', view).forEach((b) => b.onclick = () => leaveModal(today()));
 };
 
 // ---------------------------------------------------------------------------
@@ -570,12 +787,12 @@ PAGES.items = async (view, { id, query }) => {
   const meta = await loadMeta();
   view.innerHTML = html`
     <div class="page-head"><h1>Stock items</h1><div class="spacer"></div>
-      <div class="btn-row"><button class="btn" id="csv">Export Excel</button>${can('stock_manage') ? html`<button class="btn primary" id="add">+ Add item</button>` : ''}</div></div>
+      <div class="btn-row"><button class="btn" id="csv">${icon('file-spreadsheet')} Export Excel</button>${can('stock_manage') ? html`<button class="btn primary" id="add">${icon('plus')} Add item</button>` : ''}</div></div>
     <div class="panel">
       <div class="panel-head" style="display:block">
         <div class="tabs" id="kinds"><button data-k="">All</button>${Object.entries(KINDS).map(([k, l]) => html`<button data-k="${k}">${l}</button>`)}</div>
         <div class="filters" style="margin-top:12px">
-          <div class="grow"><label>Search</label><input id="q" placeholder="Name, code or strength"></div>
+          <div class="grow search"><label for="q">Search</label>${icon('search')}<input id="q" type="search" placeholder="Name, code or strength"></div>
           <div><label>Category</label><select id="cat"></select></div>
           <div><label>Status</label><select id="status">
             <option value="">All</option><option value="low">Low / reorder</option><option value="out">Out of stock</option><option value="expiring">Expired or expiring</option></select></div>
@@ -601,7 +818,7 @@ PAGES.items = async (view, { id, query }) => {
       ${rows.map((i) => html`<tr class="clickable" data-id="${i.id}">
         <td class="nowrap">${i.code}</td>
         <td><strong>${i.name}</strong> ${i.strength ? html`<span class="muted">${i.strength}</span>` : ''} ${i.dosage_form ? html`<span class="muted small">· ${i.dosage_form}</span>` : ''}${!i.active ? html` <span class="badge">Inactive</span>` : ''}
-          ${i.storage_location ? html`<div class="small muted">📍 ${i.storage_location}</div>` : ''}</td>
+          ${i.storage_location ? html`<div class="small muted" style="display:flex;gap:4px;align-items:center">${icon('map-pin', 'xs')} ${i.storage_location}</div>` : ''}</td>
         <td class="small">${i.category}</td>
         <td class="num"><strong>${fmtNum(i.usable_stock)}</strong> ${i.unit}${i.expired_stock ? html`<div class="small" style="color:var(--bad)">+${fmtNum(i.expired_stock)} expired</div>` : ''}</td>
         <td class="num">${i.reorder_level ? fmtNum(i.reorder_level) : '—'}</td>
@@ -680,15 +897,15 @@ async function itemDetail(view, id) {
   const d = await GET('/items/' + id);
   const i = d.item;
   view.innerHTML = html`
-    <div class="page-head"><div><div class="small"><a href="#/items">← Stock items</a></div>
+    <div class="page-head"><div><div class="crumb"><a href="#/items">${icon('chevron-left')} Stock items</a></div>
       <h1>${i.name} ${i.strength ? html`<span class="muted" style="font-weight:400">${i.strength}</span>` : ''}</h1>
       <div class="muted small">${i.code} · ${i.category} · ${KINDS[i.kind]} ${!i.active ? html`<span class="badge">Inactive</span>` : ''}</div></div>
       <div class="spacer"></div>
       <div class="btn-row">
-        ${can('stock_manage') ? html`<a class="btn" href="#/receive?item=${i.id}">⤓ Receive</a>` : ''}
-        ${can('stock_issue') ? html`<a class="btn primary" href="#/issue?item=${i.id}">⤒ Issue</a>` : ''}
-        ${can('stock_manage') ? html`<button class="btn" id="edit">Edit</button>` : ''}
-        ${can('admin') ? html`<button class="btn danger" id="del">Delete</button>` : ''}
+        ${can('stock_manage') ? html`<a class="btn" href="#/receive?item=${i.id}">${icon('arrow-down-to-line')} Receive</a>` : ''}
+        ${can('stock_issue') ? html`<a class="btn primary" href="#/issue?item=${i.id}">${icon('arrow-up-from-line')} Issue</a>` : ''}
+        ${can('stock_manage') ? html`<button class="btn" id="edit">${icon('pencil')} Edit</button>` : ''}
+        ${can('admin') ? html`<button class="btn danger" id="del">${icon('trash-2')} Delete</button>` : ''}
       </div></div>
     <div class="kpis">
       <div class="kpi ${i.usable_stock <= 0 ? 'bad' : i.reorder_level && i.usable_stock <= i.reorder_level ? 'warn' : 'ok'}"><div class="label">Usable stock</div><div class="value">${fmtNum(i.usable_stock)} <span class="small muted">${i.unit}</span></div></div>
@@ -697,7 +914,7 @@ async function itemDetail(view, id) {
       <div class="kpi"><div class="label">Next expiry</div><div class="value" style="font-size:1.15rem">${i.next_expiry ? fmtDate(i.next_expiry) : '—'}</div></div>
       <div class="kpi"><div class="label">Stock value</div><div class="value" style="font-size:1.15rem">${fmtMoney(i.stock_value)}</div></div>
     </div>
-    <div class="grid" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr)">
+    <div class="grid detail-grid">
       <div class="panel"><div class="panel-head"><h2>Batches in stock</h2><span class="muted small">Issued first-expiry-first-out</span></div>
         ${d.batches.length ? html`<div class="table-wrap"><table><thead><tr><th>Batch</th><th>Expiry</th><th class="num">Qty</th><th class="num">Unit cost</th><th>Supplier</th><th></th></tr></thead><tbody>
           ${d.batches.map((b) => html`<tr><td>${b.batch_no || html`<span class="muted">—</span>`}</td>
@@ -717,7 +934,7 @@ async function itemDetail(view, id) {
           ${i.notes ? html`<dt>Notes</dt><dd style="white-space:pre-wrap">${i.notes}</dd>` : ''}
         </dl></div></div>
     </div>
-    <div class="panel" style="margin-top:16px"><div class="panel-head"><h2>Stock card (history)</h2><span class="spacer"></span><button class="btn small" id="csv">Export Excel</button></div>
+    <div class="panel" style="margin-top:16px"><div class="panel-head"><h2>${icon('history')} Stock card (history)</h2><span class="spacer"></span><button class="btn small" id="csv">${icon('file-spreadsheet')} Export Excel</button></div>
       ${movementTable(d.movements, { showItem: false })}</div>`.s;
   $('#edit')?.addEventListener('click', () => itemForm(i, () => route()));
   $('#del')?.addEventListener('click', async () => {
@@ -784,14 +1001,14 @@ PAGES.receive = async (view, { query }) => {
     <div class="panel"><div class="panel-body">
       <form id="hdr" class="form-grid">
         <div><label>Date received *</label><input type="date" name="movement_date" value="${today()}" required></div>
-        <div><label>Supplier / source</label><div style="display:flex;gap:6px"><select name="supplier_id" id="sup">${options(meta.suppliers.filter((s) => s.active), null, { blank: '— none —' })}</select><button type="button" class="btn" id="newsup" title="Add supplier">+</button></div></div>
+        <div><label>Supplier / source</label><div style="display:flex;gap:6px"><select name="supplier_id" id="sup">${options(meta.suppliers.filter((s) => s.active), null, { blank: '— none —' })}</select><button type="button" class="btn" id="newsup" title="Add supplier" aria-label="Add supplier">${icon('plus')}</button></div></div>
         <div><label>Invoice / delivery note no.</label><input name="reference"></div>
         <div><label>Type</label><select name="reason"><option>Purchase</option><option>Supply from MOH / HPA</option><option>Supply from atoll hospital</option><option>Donation</option><option>Transfer in</option><option>Opening stock</option></select></div>
         <div class="full"><label>Note</label><input name="note"></div>
       </form></div>
       <div class="table-wrap"><table class="lines"><thead><tr><th style="min-width:260px">Item</th><th>Batch no.</th><th>Expiry date</th><th class="num">Quantity</th><th class="num">Unit cost (MVR)</th><th class="num">Line total</th><th></th></tr></thead>
         <tbody id="lines"></tbody>
-        <tfoot><tr><td colspan="5"><button type="button" class="btn small" id="addline">+ Add line</button></td><td class="num" id="total"></td><td></td></tr></tfoot></table></div>
+        <tfoot><tr><td colspan="5"><button type="button" class="btn small" id="addline">${icon('plus')} Add line</button></td><td class="num" id="total"></td><td></td></tr></tfoot></table></div>
       <div class="panel-body btn-row" style="justify-content:flex-end;border-top:1px solid var(--line)">
         <a class="btn" href="#/items">Cancel</a><button class="btn primary" id="save">Save receipt</button></div>
     </div>`.s;
@@ -810,7 +1027,7 @@ PAGES.receive = async (view, { query }) => {
     tr.innerHTML = `<td><input name="item"></td><td><input name="batch_no" style="width:110px"></td><td><input type="date" name="expiry_date" style="width:150px"></td>
       <td><input type="number" name="qty" min="0" step="any" style="width:100px;text-align:right"><div class="small muted unit"></div></td>
       <td><input type="number" name="unit_cost" min="0" step="any" style="width:100px;text-align:right"></td><td class="num lt"></td>
-      <td><button type="button" class="del" title="Remove">×</button></td>`;
+      <td><button type="button" class="del" title="Remove" aria-label="Remove line">${icon('trash-2')}</button></td>`;
     tbody.appendChild(tr);
     const inp = $('[name=item]', tr);
     const pick = (it) => {
@@ -877,7 +1094,7 @@ PAGES.issue = async (view, { query }) => {
       </form></div>
       <div class="table-wrap"><table class="lines"><thead><tr><th style="min-width:260px">Item</th><th class="num">Available</th><th>Batch</th><th class="num">Quantity</th><th></th></tr></thead>
         <tbody id="lines"></tbody>
-        <tfoot><tr><td colspan="5"><button type="button" class="btn small" id="addline">+ Add line</button></td></tr></tfoot></table></div>
+        <tfoot><tr><td colspan="5"><button type="button" class="btn small" id="addline">${icon('plus')} Add line</button></td></tr></tfoot></table></div>
       <div class="panel-body btn-row" style="justify-content:flex-end;border-top:1px solid var(--line)">
         <a class="btn" href="#/items">Cancel</a><button class="btn primary" id="save">Save issue</button></div>
     </div>`.s;
@@ -887,7 +1104,7 @@ PAGES.issue = async (view, { query }) => {
     tr.innerHTML = `<td><input name="item"></td><td class="num avail muted">—</td>
       <td><select name="batch_id" style="min-width:200px"><option value="">Auto (earliest expiry first)</option></select></td>
       <td><input type="number" name="qty" min="0" step="any" style="width:100px;text-align:right"><div class="small muted unit"></div></td>
-      <td><button type="button" class="del" title="Remove">×</button></td>`;
+      <td><button type="button" class="del" title="Remove" aria-label="Remove line">${icon('trash-2')}</button></td>`;
     tbody.appendChild(tr);
     const inp = $('[name=item]', tr);
     const pick = async (it) => {
@@ -960,7 +1177,7 @@ function exportMovements(rows, filename, title = 'Stock transactions', period = 
 PAGES.movements = async (view, { query }) => {
   const meta = await loadMeta();
   view.innerHTML = html`
-    <div class="page-head"><h1>Transactions</h1><div class="spacer"></div><div class="btn-row"><button class="btn" id="csv">Export Excel</button><button class="btn" data-print>Print</button></div></div>
+    <div class="page-head"><h1>Transactions</h1><div class="spacer"></div><div class="btn-row"><button class="btn" id="csv">${icon('file-spreadsheet')} Export Excel</button><button class="btn" data-print>${icon('printer')} Print</button></div></div>
     <div class="panel"><div class="panel-head"><form class="filters" id="flt">
       <div><label>From</label><input type="date" name="from" value="${query.get('from') || addDays(today(), -30)}"></div>
       <div><label>To</label><input type="date" name="to" value="${query.get('to') || today()}"></div>
@@ -990,9 +1207,9 @@ PAGES.assets = async (view, { id, query }) => {
   const meta = await loadMeta();
   view.innerHTML = html`
     <div class="page-head"><div><h1>Equipment register</h1><div class="muted small">Medical equipment, devices and furniture with asset tags, location, service and repair history</div></div><div class="spacer"></div>
-      <div class="btn-row"><button class="btn" id="csv">Export Excel</button><button class="btn" data-print>Print</button>${can('equipment_manage') ? html`<button class="btn primary" id="add">+ Register equipment</button>` : ''}</div></div>
+      <div class="btn-row"><button class="btn" id="csv">${icon('file-spreadsheet')} Export Excel</button><button class="btn" data-print>${icon('printer')} Print</button>${can('equipment_manage') ? html`<button class="btn primary" id="add">${icon('plus')} Register equipment</button>` : ''}</div></div>
     <div class="panel"><div class="panel-head"><form class="filters" id="flt">
-      <div class="grow"><label>Search</label><input name="q" placeholder="Name, tag, serial or model"></div>
+      <div class="grow search"><label>Search</label>${icon('search')}<input name="q" type="search" placeholder="Name, tag, serial or model"></div>
       <div><label>Status</label><select name="status"><option value="">All</option>${Object.entries(ASSET_STATUS).map(([k, [l]]) => html`<option value="${k}" ${query.get('status') === k ? raw('selected') : ''}>${l}</option>`)}</select></div>
       <div><label>Department</label><select name="department_id">${options(meta.departments, null, { blank: 'All' })}</select></div>
       <div><label class="check" style="margin-top:22px"><input type="checkbox" name="service_due" ${query.get('service_due') ? raw('checked') : ''}> Service due (30 days)</label></div>
@@ -1065,9 +1282,9 @@ function assetForm(a, onSaved) {
 async function assetDetail(view, id) {
   const { asset: a, logs } = await GET('/assets/' + id);
   view.innerHTML = html`
-    <div class="page-head"><div><div class="small"><a href="#/assets">← Equipment register</a></div><h1>${a.name}</h1>
+    <div class="page-head"><div><div class="crumb"><a href="#/assets">${icon('chevron-left')} Equipment register</a></div><h1>${a.name}</h1>
       <div class="muted small">${a.asset_tag} ${assetBadge(a.status)}</div></div><div class="spacer"></div>
-      <div class="btn-row">${can('equipment_log') ? html`<button class="btn" id="log">+ Log service / repair</button>` : ''}${can('equipment_manage') ? html`<button class="btn primary" id="edit">Edit</button>` : ''}</div></div>
+      <div class="btn-row">${can('equipment_log') ? html`<button class="btn" id="log">${icon('wrench')} Log service / repair</button>` : ''}${can('equipment_manage') ? html`<button class="btn primary" id="edit">${icon('pencil')} Edit</button>` : ''}</div></div>
     <div class="grid grid-2">
       <div class="panel"><div class="panel-head"><h2>Details</h2></div><div class="panel-body"><dl class="detail-list">
         <dt>Category</dt><dd>${a.category || '—'}</dd>
@@ -1105,12 +1322,15 @@ async function assetDetail(view, id) {
 // ---------------------------------------------------------------------------
 // Reports
 // ---------------------------------------------------------------------------
+// Summary figures at the top of a report: [tone, label, value]
+const repKpis = (list) => html`<div class="kpis" style="margin:0">${list.map(([tone, label, v]) => html`<div class="kpi ${tone}"><div class="label">${label}</div><div class="value" style="${String(v).length > 12 ? 'font-size:1.05rem' : ''}">${v}</div></div>`)}</div>`;
+
 PAGES.reports = async (view, { query }) => {
   const meta = await loadMeta();
   const tabs = { stock: 'Stock on hand', consumption: 'Consumption', expiry: 'Expiry', reorder: 'Reorder list' };
   let tab = tabs[query.get('tab')] ? query.get('tab') : 'stock';
   view.innerHTML = html`
-    <div class="page-head"><h1>Reports</h1><div class="spacer"></div><div class="btn-row"><button class="btn" id="csv">Export Excel</button><button class="btn" data-print>Print / save as PDF</button></div></div>
+    <div class="page-head"><h1>Reports</h1><div class="spacer"></div><div class="btn-row"><button class="btn" id="csv">${icon('file-spreadsheet')} Export Excel</button><button class="btn" data-print>${icon('printer')} Print / save as PDF</button></div></div>
     <div class="tabs no-print" id="tabs" style="margin-bottom:14px">${Object.entries(tabs).map(([k, l]) => html`<button data-t="${k}">${l}</button>`)}</div>
     <div class="panel"><div class="panel-head" id="flt"></div><div id="out"></div></div>`.s;
   let exportFn = () => {};
@@ -1127,7 +1347,10 @@ PAGES.reports = async (view, { query }) => {
       if (tab === 'reorder') rows = rows.filter((i) => i.reorder_level > 0 && i.usable_stock <= i.reorder_level);
       const total = rows.reduce((a, i) => a + i.stock_value, 0);
       const title = tab === 'stock' ? 'Stock on hand' : 'Reorder list';
+      const nLow = rows.filter((i) => i.reorder_level > 0 && i.usable_stock <= i.reorder_level && i.usable_stock > 0).length, nOut = rows.filter((i) => i.usable_stock <= 0).length;
       out.innerHTML = html`${printHeader(title + (kind ? ' – ' + KINDS[kind] : ''), `As of ${fmtDate(today())}`)}
+        <div class="panel-body no-print">${repKpis(tab === 'stock' ? [['', 'Items', fmtNum(rows.length)], ['ok', 'Stock value', fmtMoney(total)], ['warn', 'Low stock', nLow], ['bad', 'Out of stock', nOut], ['bad', 'With expired stock', rows.filter((i) => i.expired_stock > 0).length]]
+          : [['warn', 'Items to reorder', rows.length], ['bad', 'Out of stock', nOut], ['', 'Suggested order lines', rows.filter((i) => i.reorder_level * 2 - i.usable_stock > 0).length]])}</div>
         ${rows.length ? html`<div class="table-wrap"><table><thead><tr><th>Code</th><th>Item</th><th>Category</th><th>Unit</th><th class="num">Usable</th><th class="num">Expired</th><th class="num">Reorder level</th>
         ${tab === 'reorder' ? html`<th class="num">Suggested order</th>` : html`<th>Next expiry</th><th class="num">Value (MVR)</th>`}</tr></thead><tbody>
         ${rows.map((i) => html`<tr><td class="nowrap">${i.code}</td><td>${i.name} ${i.strength || ''}</td><td class="small">${i.category}</td><td>${i.unit}</td>
@@ -1143,13 +1366,27 @@ PAGES.reports = async (view, { query }) => {
     } else if (tab === 'consumption') {
       if (flt.dataset.t !== tab) flt.innerHTML = html`<form class="filters">
         <div><label>From</label><input type="date" name="from" value="${firstOfMonth()}"></div>
-        <div><label>To</label><input type="date" name="to" value="${today()}"></div>${kindSel}
+        <div><label>To</label><input type="date" name="to" value="${today()}"></div>
+        <div><label>Quick range</label><select name="preset" data-skip><option value="">Custom dates</option><option value="month">This month</option><option value="last">Last month</option><option value="quarter">Last 3 months</option><option value="year">This year</option><option value="lastyear">Last year</option></select></div>${kindSel}
         <div><label>Department</label><select name="department_id">${options(meta.departments, null, { blank: 'All' })}</select></div></form>`.s;
-      const f = formData($('form', flt));
+      const pre = $('[name=preset]', flt);
+      if (pre.value) {
+        const y = +today().slice(0, 4), m = +today().slice(5, 7), pad = (n) => String(n).padStart(2, '0');
+        const lastDay = (yy, mm) => new Date(Date.UTC(yy, mm, 0)).toISOString().slice(0, 10);
+        const lm = m === 1 ? [y - 1, 12] : [y, m - 1];
+        const q3 = new Date(Date.UTC(y, m - 3, 1)).toISOString().slice(0, 10);
+        const [from, to] = { month: [firstOfMonth(), today()], last: [`${lm[0]}-${pad(lm[1])}-01`, lastDay(lm[0], lm[1])], quarter: [q3, today()], year: [`${y}-01-01`, today()], lastyear: [`${y - 1}-01-01`, `${y - 1}-12-31`] }[pre.value];
+        $('[name=from]', flt).value = from; $('[name=to]', flt).value = to;
+      }
+      const f = formData($('form', flt)); delete f.preset;
       const p = new URLSearchParams(Object.entries(f).filter(([, v]) => v));
       const r = await GET('/reports/consumption?' + p);
       const dept = meta.departments.find((d) => String(d.id) === f.department_id);
+      const top = [...r.by_item].sort((a, b) => b.issue_count - a.issue_count).slice(0, 8), topMax = Math.max(1, ...top.map((i) => i.issue_count));
       out.innerHTML = html`${printHeader('Consumption report' + (dept ? ' – ' + dept.name : '') + (f.kind ? ' – ' + KINDS[f.kind] : ''), `${fmtDate(r.from)} – ${fmtDate(r.to)}`)}
+        <div class="panel-body no-print">${repKpis([['', 'Items issued', r.by_item.length], ['', 'Issue lines', fmtNum(r.by_item.reduce((a, i) => a + i.issue_count, 0))], ['', 'Departments', r.by_department.length], ['', 'Period', `${fmtDate(r.from)} – ${fmtDate(r.to)}`]])}
+          ${top.length ? html`<h3 style="margin:18px 0 10px">Most issued items <span class="small muted" style="font-weight:400">by number of issues</span></h3>
+            <div class="hbars">${top.map((i) => html`<div class="hbar"><span class="hb-name" title="${i.name}">${i.name}</span><span class="hb-track"><span style="width:${(i.issue_count / topMax) * 100}%"></span></span><span class="hb-val">${i.issue_count} · ${fmtNum(i.net)} ${i.unit}</span></div>`)}</div>` : ''}</div>
         <div class="panel-body"><h3>By item</h3></div>
         ${r.by_item.length ? html`<div class="table-wrap"><table><thead><tr><th>Code</th><th>Item</th><th>Category</th><th class="num">Issued</th><th class="num">Returned</th><th class="num">Net used</th><th>Unit</th><th class="num">No. of issues</th></tr></thead><tbody>
           ${r.by_item.map((i) => html`<tr><td>${i.code}</td><td>${i.name}</td><td class="small">${i.category}</td><td class="num">${fmtNum(i.issued)}</td><td class="num">${i.returned ? fmtNum(i.returned) : ''}</td><td class="num"><strong>${fmtNum(i.net)}</strong></td><td>${i.unit}</td><td class="num">${i.issue_count}</td></tr>`)}
@@ -1166,6 +1403,7 @@ PAGES.reports = async (view, { query }) => {
       const r = await GET('/reports/expiry?days=' + days);
       const value = r.batches.reduce((a, b) => a + b.value, 0);
       out.innerHTML = html`${printHeader('Expiry report', `Expired and expiring within ${days} days, as of ${fmtDate(today())}`)}
+        <div class="panel-body no-print">${repKpis([['bad', 'Expired batches', r.batches.filter((b) => b.days_left < 0).length], ['warn', `Expiring in ${days} days`, r.batches.filter((b) => b.days_left >= 0).length], ['bad', 'Value at risk', fmtMoney(value)]])}</div>
         ${r.batches.length ? html`<div class="table-wrap"><table><thead><tr><th>Code</th><th>Item</th><th>Batch</th><th>Expiry</th><th>Status</th><th class="num">Qty</th><th>Unit</th><th class="num">Value (MVR)</th><th>Supplier</th></tr></thead><tbody>
           ${r.batches.map((b) => html`<tr class="clickable" data-href="#/items/${b.item_id}"><td>${b.code}</td><td>${b.name}</td><td>${b.batch_no || '—'}</td><td class="nowrap">${fmtDate(b.expiry_date)}</td><td>${expiryBadge(b.days_left)}</td>
             <td class="num">${fmtNum(b.qty)}</td><td>${b.unit}</td><td class="num">${fmtNum(b.value)}</td><td class="small">${b.supplier || ''}</td></tr>`)}
@@ -1177,7 +1415,7 @@ PAGES.reports = async (view, { query }) => {
         { title: 'Expiry report', period: `Expired and expiring within ${days} days, as of ${fmtDate(today())}`, totals: ['Value (MVR)'], tint: statusTint(6) });
     }
     flt.dataset.t = tab;
-    $('form', flt).onchange = show;
+    $('form', flt).onchange = (e) => { if ((e.target.name === 'from' || e.target.name === 'to') && $('[name=preset]', flt)) $('[name=preset]', flt).value = ''; show(); };
   };
   $$('#tabs button').forEach((b) => b.onclick = () => { tab = b.dataset.t; show(); });
   $('#csv').onclick = () => exportFn();
@@ -1209,7 +1447,7 @@ function supplierForm(s, onSaved) {
 }
 PAGES.suppliers = async (view) => {
   const meta = await loadMeta(true);
-  view.innerHTML = html`<div class="page-head"><h1>Suppliers &amp; sources</h1><div class="spacer"></div>${can('stock_manage') ? html`<button class="btn primary" id="add">+ Add supplier</button>` : ''}</div>
+  view.innerHTML = html`<div class="page-head"><h1>Suppliers &amp; sources</h1><div class="spacer"></div>${can('stock_manage') ? html`<button class="btn primary" id="add">${icon('plus')} Add supplier</button>` : ''}</div>
     <div class="panel">${meta.suppliers.length ? html`<div class="table-wrap"><table><thead><tr><th>Name</th><th>Contact</th><th>Phone</th><th>Email</th><th>Status</th></tr></thead><tbody>
       ${meta.suppliers.map((s) => html`<tr class="${can('stock_manage') ? 'clickable' : ''}" data-id="${s.id}"><td><strong>${s.name}</strong>${s.notes ? html`<div class="small muted">${s.notes}</div>` : ''}</td><td>${s.contact || ''}</td><td>${s.phone || ''}</td><td>${s.email || ''}</td><td>${s.active ? html`<span class="badge ok">Active</span>` : html`<span class="badge">Inactive</span>`}</td></tr>`)}
     </tbody></table></div>` : html`<div class="empty">No suppliers yet.</div>`}</div>`.s;
@@ -1221,39 +1459,113 @@ PAGES.suppliers = async (view) => {
 // ---------------------------------------------------------------------------
 // Settings & users (admin)
 // ---------------------------------------------------------------------------
-PAGES.settings = async (view) => {
+PAGES.settings = async (view, { query }) => {
   if (!can('settings')) throw new Error('You do not have access to settings');
   const meta = await loadMeta(true);
   const ua = can('admin') ? await GET('/users') : null;
   const users = ua && ua.users;
   const st = meta.settings;
-  view.innerHTML = html`<div class="page-head"><h1>Settings &amp; users</h1></div>
-    <div class="grid grid-2">
-      <div class="panel"><div class="panel-head"><h2>Health center</h2></div><div class="panel-body">
-        <form id="sf" class="form-grid">
-          <div class="full"><label>Name</label><input name="center_name" value="${st.center_name}"></div>
-          <div class="full"><label>Address (shown on printed reports)</label><input name="center_address" value="${st.center_address || ''}"></div>
-          <div><label>Expiry warning (days)</label><input name="expiry_warning_days" type="number" min="1" max="730" value="${st.expiry_warning_days}"></div>
-          <div class="full"><button class="btn primary" type="submit">Save</button></div>
-        </form></div></div>
-      <div class="panel"><div class="panel-head"><h2>Access</h2></div><div class="panel-body small">
-        <p>Each staff account has its own access list. Open an account to choose exactly what that person can see and change: stock, equipment, each duty roster (view or edit), leave balances, reports and settings.</p>
-        <p><strong>Administrators</strong> can do everything, including managing staff accounts and deleting items.</p></div></div>
-    </div>
-    ${users ? html`<div class="panel" style="margin-top:16px"><div class="panel-head"><h2>Staff accounts</h2><span class="spacer"></span><button class="btn primary" id="adduser">+ Add user</button></div>
-      <div class="table-wrap"><table><thead><tr><th>Name</th><th>Username</th><th>Access</th><th>Status</th><th>Last sign-in</th></tr></thead><tbody>
-      ${users.map((u) => html`<tr class="clickable" data-uid="${u.id}"><td><strong>${u.full_name}</strong><div class="small muted">${u.designation || ''}</div></td><td>${u.username}</td><td class="small">${accessSummary(u, ua.sections)}</td>
-        <td>${!u.active ? html`<span class="badge">Disabled</span>` : u.locked ? html`<span class="badge bad">Locked</span>` : html`<span class="badge ok">Active</span>`}</td><td class="small muted">${u.last_login_at ? fmtDateTime(u.last_login_at) : 'Never'}</td></tr>`)}
-      </tbody></table></div></div>` : ''}
-    <div class="grid grid-2" style="margin-top:16px">
-      <div class="panel"><div class="panel-head"><h2>Departments / units</h2><span class="spacer"></span><button class="btn small" id="adddept">+ Add</button></div>
-        <div class="table-wrap"><table><tbody>${meta.departments.map((d) => html`<tr class="clickable" data-did="${d.id}"><td>${d.name}</td><td>${d.active ? '' : html`<span class="badge">Inactive</span>`}</td></tr>`)}</tbody></table></div></div>
-      <div class="panel"><div class="panel-head"><h2>Item categories</h2><span class="spacer"></span><button class="btn small" id="addcat">+ Add</button></div>
-        <div class="table-wrap"><table><tbody>${meta.categories.map((c) => html`<tr class="clickable" data-cid="${c.id}"><td>${c.name}</td><td class="small muted">${KINDS[c.kind]}</td></tr>`)}</tbody></table></div></div>
-    </div>
-    <div class="panel" style="margin-top:16px" id="holPanel"></div>`.s;
+  const SECTIONS = [
+    ['general', 'sliders-horizontal', 'General settings'],
+    ['center', 'building-2', 'Health centre information'],
+    ['account', 'user-round', 'User account'],
+    ['appearance', 'palette', 'Appearance'],
+    ['notifications', 'bell', 'Notifications'],
+    ['security', 'shield-check', 'Security & staff accounts'],
+    ['data', 'database', 'Data management'],
+    ['about', 'info', 'About application'],
+  ];
+  let tab = SECTIONS.some((x) => x[0] === query.get('tab')) ? query.get('tab') : 'general';
+  const theme = getTheme();
+  view.innerHTML = html`<div class="page-head"><div><h1>Settings</h1><div class="muted small">Manage the health centre details, staff accounts, lists and how the app looks.</div></div></div>
+    <div class="set-layout">
+      <nav class="panel set-nav" aria-label="Settings sections">${SECTIONS.map(([k, ic, l]) => html`<button type="button" data-sec="${k}">${icon(ic)} ${l}</button>`)}</nav>
+      <div>
+        <section class="set-sec" data-s="general">
+          <div class="grid grid-2">
+            <div class="panel"><div class="panel-head"><h2>${icon('building-2')} Departments / units</h2><span class="spacer"></span><button class="btn small" id="adddept">${icon('plus')} Add</button></div>
+              <div class="table-wrap"><table class="no-cards"><tbody>${meta.departments.map((d) => html`<tr class="clickable" data-did="${d.id}"><td>${d.name}</td><td class="num">${d.active ? html`<span class="badge ok">Active</span>` : html`<span class="badge">Inactive</span>`}</td></tr>`)}</tbody></table></div></div>
+            <div class="panel"><div class="panel-head"><h2>${icon('tag')} Item categories</h2><span class="spacer"></span><button class="btn small" id="addcat">${icon('plus')} Add</button></div>
+              <div class="table-wrap"><table class="no-cards"><tbody>${meta.categories.map((c) => html`<tr class="clickable" data-cid="${c.id}"><td>${c.name}</td><td class="small muted num">${KINDS[c.kind]}</td></tr>`)}</tbody></table></div></div>
+          </div>
+          <div class="panel" id="holPanel"></div>
+        </section>
+        <section class="set-sec" data-s="center">
+          <div class="panel"><div class="panel-head"><h2>${icon('building-2')} Health centre information</h2></div><div class="panel-body">
+            <form id="sf" class="form-grid">
+              <div class="full"><label>Name</label><input name="center_name" value="${st.center_name}"></div>
+              <div class="full"><label>Address (shown on printed reports and exports)</label><input name="center_address" value="${st.center_address || ''}"></div>
+              <div class="full"><button class="btn primary" type="submit">${icon('check')} Save</button></div>
+            </form></div></div>
+        </section>
+        <section class="set-sec" data-s="account">
+          <div class="panel"><div class="panel-head"><h2>${icon('user-round')} Your account</h2></div><div class="panel-body">
+            <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap"><span class="avatar" style="width:52px;height:52px;font-size:1rem">${initials(S.user.full_name)}</span>
+              <div style="flex:1;min-width:180px"><strong>${S.user.full_name}</strong><div class="small muted">${roleName()} · ${S.user.username}</div></div>
+              <a class="btn" href="#/account">${icon('key-round')} Profile &amp; password</a></div></div></div>
+        </section>
+        <section class="set-sec" data-s="appearance">
+          <div class="panel"><div class="panel-head"><h2>${icon('palette')} Appearance</h2></div><div class="panel-body">
+            <p class="small muted" style="margin-top:0">Choose how the app looks on this device. This is saved in this browser only.</p>
+            <div class="theme-pick">${[['light', 'Light'], ['dark', 'Dark'], ['auto', 'Same as device']].map(([k, l]) => html`<button type="button" data-theme-pick="${k}" class="${theme === k ? 'active' : ''}"><span class="sw ${k}"></span>${l}</button>`)}</div>
+          </div></div>
+        </section>
+        <section class="set-sec" data-s="notifications">
+          <div class="panel"><div class="panel-head"><h2>${icon('bell')} Notifications</h2></div><div class="panel-body">
+            <form id="nf" class="form-grid">
+              <div><label>Expiry warning (days)</label><input name="expiry_warning_days" type="number" min="1" max="730" value="${st.expiry_warning_days}">
+                <div class="field-hint">Batches expiring within this many days are shown as alerts on the dashboard, in Alerts and in stock lists.</div></div>
+              <div class="full"><button class="btn primary" type="submit">${icon('check')} Save</button></div>
+            </form>
+            <div class="info-box" style="margin-top:16px">Alerts are also raised for out-of-stock items, items at or below their reorder level, expired batches, and equipment that is under repair or due for service within 30 days.</div>
+          </div></div>
+        </section>
+        <section class="set-sec" data-s="security">
+          <div class="panel"><div class="panel-head"><h2>${icon('shield-check')} Access</h2></div><div class="panel-body small">
+            <p style="margin-top:0">Each staff account has its own access list. Open an account to choose exactly what that person can see and change: stock, equipment, each duty roster (view or edit), leave balances, reports and settings.</p>
+            <p style="margin-bottom:0"><strong>Administrators</strong> can do everything, including managing staff accounts and deleting items. Accounts are locked after repeated wrong passwords; an administrator can unlock them here.</p></div></div>
+          ${users ? html`<div class="panel"><div class="panel-head"><h2>${icon('users')} Staff accounts</h2><span class="spacer"></span><button class="btn primary" id="adduser">${icon('plus')} Add user</button></div>
+            <div class="table-wrap"><table><thead><tr><th>Name</th><th>Username</th><th>Access</th><th>Status</th><th>Last sign-in</th></tr></thead><tbody>
+            ${users.map((u) => html`<tr class="clickable" data-uid="${u.id}"><td><div style="display:flex;gap:10px;align-items:center"><span class="avatar" style="width:32px;height:32px;font-size:.72rem">${initials(u.full_name)}</span><div><strong>${u.full_name}</strong><div class="small muted">${u.designation || ''}</div></div></div></td><td>${u.username}</td><td class="small">${accessSummary(u, ua.sections)}</td>
+              <td>${!u.active ? html`<span class="badge">Disabled</span>` : u.locked ? html`<span class="badge bad">Locked</span>` : html`<span class="badge ok">Active</span>`}</td><td class="small muted">${u.last_login_at ? fmtDateTime(u.last_login_at) : 'Never'}</td></tr>`)}
+            </tbody></table></div></div>` : html`<div class="panel"><div class="empty">Only administrators can manage staff accounts.</div></div>`}
+        </section>
+        <section class="set-sec" data-s="data">
+          <div class="panel"><div class="panel-head"><h2>${icon('database')} Data management</h2></div><div class="panel-body">
+            <p class="small muted" style="margin-top:0">All records are kept in the health centre's secure database. Download Excel copies from these pages:</p>
+            <div class="list" style="border:1px solid var(--line);border-radius:12px;overflow:hidden">
+              ${[[can('stock_view'), '#/items', 'package', 'Stock items', 'Every item with stock, reorder level and expiry'],
+                [can('stock_view'), '#/movements', 'arrow-left-right', 'Transactions', 'Receipts, issues, adjustments and disposals by date'],
+                [can('equipment_view'), '#/assets', 'stethoscope', 'Equipment register', 'All registered equipment'],
+                [can('reports'), '#/reports', 'chart-column', 'Reports', 'Stock on hand, consumption, expiry and reorder list'],
+                [canAnyRoster(), `#/roster/${firstRoster() || 'hca'}`, 'calendar-days', 'Duty rosters', 'Weekly roster as Excel or PDF'],
+                [can('leave_view'), '#/leave', 'plane', 'Leave balance', 'Leave taken and left for every staff member']].filter((x) => x[0]).map(([, href, ic, l, sub]) => html`<a class="list-row" href="${href}"><span class="lr-ico">${icon(ic)}</span><div class="lr-main"><strong>${l}</strong><span>${sub}</span></div>${icon('chevron-right')}</a>`)}
+            </div></div></div>
+        </section>
+        <section class="set-sec" data-s="about">
+          <div class="panel"><div class="panel-head"><h2>${icon('info')} About this application</h2></div><div class="panel-body">
+            <div style="display:flex;gap:14px;align-items:center;margin-bottom:16px"><div class="brand-mark" style="width:56px;height:56px;border:1px solid var(--line)"><img src="/img/ihc-logo.png" alt=""></div>
+              <div><strong>${st.center_name}</strong><div class="small muted">Inventory, equipment, duty roster &amp; leave management</div></div></div>
+            <dl class="about-grid"><dt>Address</dt><dd>${st.center_address || '—'}</dd><dt>Signed in as</dt><dd>${S.user.full_name} (${S.user.username})</dd>
+              <dt>Departments / units</dt><dd>${meta.departments.length}</dd><dt>Item categories</dt><dd>${meta.categories.length}</dd><dt>Suppliers</dt><dd>${meta.suppliers.length}</dd>
+              <dt>Time zone</dt><dd>Maldives (UTC+05:00)</dd></dl>
+          </div></div>
+        </section>
+      </div>
+    </div>`.s;
+  const show = (k) => {
+    tab = k;
+    $$('[data-sec]', view).forEach((b) => b.classList.toggle('active', b.dataset.sec === k));
+    $$('.set-sec', view).forEach((s) => s.classList.toggle('hidden', s.dataset.s !== k));
+    history.replaceState(null, '', `#/settings?tab=${k}`);
+  };
+  $$('[data-sec]', view).forEach((b) => b.onclick = () => show(b.dataset.sec));
+  show(tab);
   holidaysPanel($('#holPanel', view));
-  $('#sf').onsubmit = (e) => { e.preventDefault(); busy($('button', e.target), async () => { await PUT('/settings', formData(e.target)); await loadMeta(true); toast('Settings saved', 'ok'); renderShell(); route(); }); };
+  $$('[data-theme-pick]', view).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); S.themeIcon?.(); $$('[data-theme-pick]', view).forEach((x) => x.classList.toggle('active', x === b)); toast('Appearance updated', 'ok'); });
+  const saveSettings = (e) => { e.preventDefault(); busy($('button', e.target), async () => { await PUT('/settings', formData(e.target)); await loadMeta(true); toast('Settings saved', 'ok'); dashCache = null; renderShell(); route(); }); };
+  $('#sf').onsubmit = saveSettings;
+  $('#nf').onsubmit = saveSettings;
   if (users) {
     $('#adduser').onclick = () => userForm(null, ua);
     $$('[data-uid]', view).forEach((tr) => tr.onclick = () => userForm(users.find((u) => String(u.id) === tr.dataset.uid), ua));
@@ -1296,7 +1608,7 @@ async function holidaysPanel(box) {
         <select id="holYear" aria-label="Year">${[...new Set([...years, today().slice(0, 4), String(+today().slice(0, 4) + 1)])].sort().map((y) => html`<option ${y === year ? raw('selected') : ''}>${y}</option>`)}</select></div>
       <div class="panel-body">
         <p class="small muted">Maldives government holidays, shown in pink on the duty rosters and in the roster PDF / Excel. Islamic holidays depend on the moon — correct the dates when the government announces them, and add any extra government holidays.</p>
-        <form id="holAdd" class="hol-add"><input type="date" name="date" required aria-label="Date"><input name="name" required maxlength="80" placeholder="Holiday name, e.g. Eid-ul Fithr"><button class="btn primary">+ Add</button></form>
+        <form id="holAdd" class="hol-add"><input type="date" name="date" required aria-label="Date"><input name="name" required maxlength="80" placeholder="Holiday name, e.g. Eid-ul Fithr"><button class="btn primary">${icon('plus')} Add</button></form>
         <div class="table-wrap"><table><thead><tr><th>Date</th><th>Day</th><th>Holiday</th><th></th></tr></thead><tbody>
         ${list.length ? list.map((h) => html`<tr><td class="nowrap">${fmtDate(h.date)}</td><td>${DOW[dayIndex(h.date)]}</td><td>${h.name}</td><td><button class="btn small" data-hdel="${h.date}" aria-label="Remove ${h.name}">Remove</button></td></tr>`)
           : html`<tr><td colspan="4" class="empty">No holidays entered for ${year}.</td></tr>`}
@@ -1549,8 +1861,8 @@ function rosterSheet(d, edit) {
     <div class="roster-period">Period: ${longDate(d.days[0])} to ${longDate(d.days[6])}</div>
     <div class="table-wrap"><table class="roster ${edit ? 'editing' : ''}">
       <thead><tr><th rowspan="2" class="r-des">Designation</th><th rowspan="2" class="r-name">Name</th>
-        ${d.days.map((day) => html`<th class="${dayIndex(day) === 5 ? 'r-fri-h' : ''} ${holidayOf(d, day) ? 'r-hol-h' : ''}" title="${holidayOf(d, day)?.name || ''}">${rosterHeadDate(day)}</th>`)}</tr>
-        <tr>${d.days.map((day) => html`<th class="${dayIndex(day) === 5 ? 'r-fri-h' : ''} ${holidayOf(d, day) ? 'r-hol-h' : ''}" title="${holidayOf(d, day)?.name || ''}">${DOW[dayIndex(day)]}</th>`)}</tr></thead>
+        ${d.days.map((day) => html`<th class="${dayIndex(day) === 5 ? 'r-fri-h' : ''} ${holidayOf(d, day) ? 'r-hol-h' : ''} ${day === today() ? 'r-today-h' : ''}" title="${holidayOf(d, day)?.name || ''}">${rosterHeadDate(day)}</th>`)}</tr>
+        <tr>${d.days.map((day) => html`<th class="${dayIndex(day) === 5 ? 'r-fri-h' : ''} ${holidayOf(d, day) ? 'r-hol-h' : ''} ${day === today() ? 'r-today-h' : ''}" title="${holidayOf(d, day)?.name || ''}">${DOW[dayIndex(day)]}</th>`)}</tr></thead>
       <tbody>${rows.length ? rows.map((r) => html`<tr class="${r.kind === 'extra' ? 'r-extra' : ''} ${r.oncall ? 'r-ocrow' : ''}">
         ${r.kind === 'staff'
           ? html`${r.groupStart ? html`<td rowspan="${r.groupSize}" class="r-des">${r.designation}</td>` : ''}
@@ -2028,32 +2340,33 @@ PAGES.roster = async (view, { id, query }) => {
   view.innerHTML = html`
     <div class="page-head no-print"><div><h1>Duty roster</h1><div class="muted small">${d.name}</div></div><div class="spacer"></div>
       <div class="btn-row">
-        ${canEdit ? (editing ? html`<a class="btn primary" href="${link({ edit: false })}">✓ Done editing</a>` : html`<a class="btn primary" href="${link({ edit: true })}">✎ Edit roster</a>`) : ''}
-        <button class="btn" id="pdf">Download PDF</button><button class="btn" id="xls">Export Excel</button><button class="btn" data-print>Print</button>
+        ${canEdit ? (editing ? html`<a class="btn primary" href="${link({ edit: false })}">${icon('check')} Done editing</a>` : html`<a class="btn primary" href="${link({ edit: true })}">${icon('pencil')} Edit roster</a>`) : ''}
+        <button class="btn" id="pdf">${icon('file-down')} Download PDF</button><button class="btn" id="xls">${icon('file-spreadsheet')} Export Excel</button><button class="btn" data-print>${icon('printer')} Print</button>
       </div></div>
     <div class="panel no-print" style="margin-bottom:14px"><div class="panel-head">
       <div class="tabs">${Object.entries(ROSTERS).map(([k, l]) => html`<button data-sec="${k}" class="${k === section ? 'active' : ''}">${l}</button>`)}</div>
       <div class="spacer" style="flex:1"></div>
       <div class="btn-row week-nav">
-        <a class="btn small" href="${link({ week: addDays(d.week_start, -7) })}">‹ Prev</a>
+        <a class="btn small" href="${link({ week: addDays(d.week_start, -7) })}" aria-label="Previous week">${icon('chevron-left')} Prev</a>
         <input type="date" id="wk" value="${d.week_start}" aria-label="Week">
-        <a class="btn small" href="${link({ week: addDays(d.week_start, 7) })}">Next ›</a>
+        <a class="btn small" href="${link({ week: addDays(d.week_start, 7) })}" aria-label="Next week">Next ${icon('chevron-right')}</a>
         <a class="btn small" href="${link({ week: today() })}">This week</a>
       </div>
     </div>
     ${editing ? html`<div class="panel-body roster-tools">
       <span class="small muted">Click a box and pick the shift — it saves by itself. Use <strong>Copy last week</strong> to start from last week, or <strong>Clear week</strong> to start again. Public holidays are shown in pink.</span>
       <div class="spacer" style="flex:1"></div>
-      ${ROSTER_RULES_ENABLED ? html`<button class="btn small primary" id="autoFill">✨ Auto-fill week</button>` : ''}
-      ${ROSTER_RULES_ENABLED && lastAutoFill && lastAutoFill.section === section && lastAutoFill.week === d.week_start ? html`<button class="btn small" id="undoFill">↶ Undo auto-fill</button>` : ''}
-      <button class="btn small" id="copyPrev">Copy last week</button>
-      <button class="btn small danger" id="clearWk">🗑 Clear week</button>
-      <button class="btn small" id="staffBtn">Staff list</button>
-      ${ROSTER_RULES_ENABLED && (ROSTER_RULES[section] || []).some((r) => r.nights === 'pairs') ? html`<button class="btn small" id="nightBtn">☾ Night order</button>` : ''}
-      <button class="btn small" id="cfgBtn">Roster settings</button>
+      ${ROSTER_RULES_ENABLED ? html`<button class="btn small primary" id="autoFill">${icon('sparkles')} Auto-fill week</button>` : ''}
+      ${ROSTER_RULES_ENABLED && lastAutoFill && lastAutoFill.section === section && lastAutoFill.week === d.week_start ? html`<button class="btn small" id="undoFill">${icon('undo-2')} Undo auto-fill</button>` : ''}
+      <button class="btn small" id="copyPrev">${icon('copy')} Copy last week</button>
+      <button class="btn small danger" id="clearWk">${icon('eraser')} Clear week</button>
+      <button class="btn small" id="staffBtn">${icon('users')} Staff list</button>
+      ${ROSTER_RULES_ENABLED && (ROSTER_RULES[section] || []).some((r) => r.nights === 'pairs') ? html`<button class="btn small" id="nightBtn">${icon('moon-star')} Night order</button>` : ''}
+      <button class="btn small" id="cfgBtn">${icon('settings')} Roster settings</button>
     </div>` : ''}</div>
     <div id="ruleBox" class="no-print"></div>
-    <div class="panel"><div class="panel-body">${rosterSheet(d, editing)}</div></div>`.s;
+    <div class="panel roster-panel"><div class="panel-body">${rosterSheet(d, editing)}</div></div>
+    <style>@media screen { table.roster td[data-rd="${today()}"] { box-shadow: inset 3px 0 0 #14B8A6, inset -3px 0 0 #14B8A6; } }</style>`.s;
 
   // Night-rule check: mark broken boxes in red and list them
   const refreshRules = () => {
@@ -2064,7 +2377,7 @@ PAGES.roster = async (view, { id, query }) => {
       if (msg) td.title = msg; else td.removeAttribute('title');
     });
     const box = $('#ruleBox', view);
-    box.innerHTML = issues.size ? html`<div class="rule-warn"><strong>⚠ ${issues.size} rule problem${issues.size === 1 ? '' : 's'}</strong> — no Morning the day after an Evening, and break release / on-call must be someone on the right shift:
+    box.innerHTML = issues.size ? html`<div class="rule-warn"><strong>${icon('triangle-alert')} ${issues.size} rule problem${issues.size === 1 ? '' : 's'}</strong> — no Morning the day after an Evening, and break release / on-call must be someone on the right shift:
       <ul>${[...issues.values()].slice(0, 8).map((m) => html`<li>${m}</li>`)}</ul>${issues.size > 8 ? html`<div class="small">…and ${issues.size - 8} more (marked in red).</div>` : ''}</div>`.s : '';
     // keep the daily duty count up to date while editing
     const dc = $('#dutyCount', view);
@@ -2244,19 +2557,29 @@ function openShiftPicker(anchor, section, onPick, typed = '', names = null, then
   const blocked = (c) => afterNight && AFTER_NIGHT_BLOCKED.has(shiftBase(c));
   box.innerHTML = html`${afterNight ? html`<div class="sp-head">After a Night: no M / E</div>` : ''}<button type="button" class="sp-opt sp-clear" data-v="" title="Clear">–</button>${codes.map((c) => html`<button type="button" class="sp-opt ${c === current ? 'sp-cur' : ''} ${blocked(c) ? 'sp-no' : ''}" data-v="${c}" ${blocked(c) ? raw('disabled title="Not allowed the day after a Night shift"') : ''} style="background:${names ? '#ddebf7' : shiftColor(c)}">${c}</button>`)}<button type="button" class="sp-opt sp-other" data-other>Other…</button>`.s;
   document.body.appendChild(box);
-  const r = anchor.getBoundingClientRect();
-  box.style.minWidth = Math.max(r.width, 64) + 'px';
-  const h = box.offsetHeight;
-  const top = window.innerHeight - r.bottom > h + 8 || r.top < h ? r.bottom + 2 : r.top - h - 2;
-  box.style.top = Math.max(4, top) + 'px';
-  box.style.left = Math.min(window.innerWidth - box.offsetWidth - 4, Math.max(4, r.left)) + 'px';
+  const place = () => {
+    const r = anchor.getBoundingClientRect();
+    box.style.minWidth = Math.max(r.width, 64) + 'px';
+    const h = box.offsetHeight;
+    const top = window.innerHeight - r.bottom > h + 8 || r.top < h ? r.bottom + 2 : r.top - h - 2;
+    box.style.top = Math.max(4, top) + 'px';
+    box.style.left = Math.min(window.innerWidth - box.offsetWidth - 4, Math.max(4, r.left)) + 'px';
+  };
+  place();
+  const opened = Date.now();
   let opts = $$('.sp-opt:not([disabled])', box);
   const close = (refocus = true) => {
     box.remove(); document.removeEventListener('mousedown', outside, true); window.removeEventListener('scroll', onScroll, true); window.removeEventListener('resize', onScroll);
     closePicker = null; if (refocus) anchor.focus();
   };
   const outside = (e) => { if (!box.contains(e.target) && e.target !== anchor) close(false); };
-  const onScroll = (e) => { if (!box.contains(e.target)) close(false); };
+  // Phones scroll the roster a little when a box is tapped, and the keyboard resizes the window:
+  // follow the box for a moment instead of closing, and never close while typing in "Other…".
+  const onScroll = (e) => {
+    if (e && box.contains(e.target)) return;
+    if (Date.now() - opened < 700 || box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') { place(); return; }
+    close(false);
+  };
   closePicker = () => close(false);
   document.addEventListener('mousedown', outside, true);
   window.addEventListener('scroll', onScroll, true);
@@ -2326,7 +2649,7 @@ PAGES.leave = async (view, { query }) => {
   view.innerHTML = html`
     <div class="page-head"><div><h1>Leave balance</h1><div class="muted small">Leave entered in the duty rosters is deducted automatically. Staff not on a duty roster can be added here and their leave recorded by dates. Each leave year starts on the staff member's joining date.</div></div>
       <div class="spacer"></div>
-      <div class="btn-row">${d.can_edit ? html`<button class="btn primary" id="addOther">+ Add staff not on a roster</button><button class="btn" id="ent">Leave days per year</button>` : ''}<button class="btn" id="xls">Export Excel</button><button class="btn" data-print>Print</button></div></div>
+      <div class="btn-row">${d.can_edit ? html`<button class="btn primary" id="addOther">${icon('plus')} Add staff not on a roster</button><button class="btn" id="ent">${icon('calendar-range')} Leave days per year</button>` : ''}<button class="btn" id="xls">${icon('file-spreadsheet')} Export Excel</button><button class="btn" data-print>${icon('printer')} Print</button></div></div>
     ${missing ? html`<div class="rule-warn no-print" style="margin-bottom:14px">${missing} staff ${missing === 1 ? 'has' : 'have'} no joining date yet, so their leave is counted for the calendar year (January – December). ${d.can_edit ? 'Click a name to add the joining date.' : ''}</div>` : ''}
     <div class="panel"><div class="panel-body no-print"><form class="filters" id="f">
       <div><label>Balance on</label><input type="date" name="date" value="${date}"></div>
@@ -2556,7 +2879,7 @@ function rosterConfigModal(section, d) {
 
     <div style="grid-column:1/-1"><label>Extra rows (break release, on-call…)</label>
       <div class="table-wrap"><table class="staff-edit" id="xrows"><tbody>${c.extras.map(extraRow)}</tbody></table></div>
-      <button class="btn small" id="addX" type="button" style="margin-top:6px">+ Add row</button>
+      <button class="btn small" id="addX" type="button" style="margin-top:6px">${icon('plus')} Add row</button>
       <div class="field-hint">Leave the name empty to join the row above (like the two Break Release lines).</div></div>
     <div style="grid-column:1/-1"><label>Shift times (shown in the Duty Count rows)</label><textarea name="rlegend" rows="8">${legendText}</textarea>
       <div class="field-hint">One line per shift, like “M - 08:00 - 16:00” or “M* - 08:00 - 20:00”. Lines starting with # are headings and are ignored.</div></div>
@@ -2565,7 +2888,7 @@ function rosterConfigModal(section, d) {
       <div class="sig-fields"><input data-sig="${i}" name="label" value="${g.label}" placeholder="Prepared By"><input data-sig="${i}" name="name" value="${g.name}" placeholder="Name"><input data-sig="${i}" name="title" value="${g.title}" placeholder="Job title"></div>
       <div class="sig-upload"><input type="hidden" data-sig="${i}" name="image" value="${g.image || ''}">
         <img class="sig-prev ${g.image ? '' : 'hidden'}" data-prev="${i}" src="${g.image || ''}" alt="Signature ${i + 1}">
-        <label class="btn small">${g.image ? 'Change signature' : '✍ Upload signature'}<input type="file" accept="image/*" data-sigfile="${i}" class="visually-hidden"></label>
+        <label class="btn small">${g.image ? 'Change signature' : html`${icon('signature')} Upload signature`}<input type="file" accept="image/*" data-sigfile="${i}" class="visually-hidden"></label>
         <button type="button" class="btn small ${g.image ? '' : 'hidden'}" data-sigdel="${i}">Remove</button>
         <span class="small muted">Shown above the line in the PDF and Excel downloads.</span></div></div>`)}
   </form>`, { wide: true, foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save settings</button>` });
