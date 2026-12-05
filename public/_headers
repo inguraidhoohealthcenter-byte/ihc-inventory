@@ -10,6 +10,8 @@
   Cache-Control: public, max-age=0, must-revalidate
 /roster-export.js
   Cache-Control: public, max-age=0, must-revalidate
+/sw.js
+  Cache-Control: public, max-age=0, must-revalidate
 /icons.js
   Cache-Control: public, max-age=0, must-revalidate
 /styles.css

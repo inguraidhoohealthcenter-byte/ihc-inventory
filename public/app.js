@@ -2950,3 +2950,5 @@ PAGES.account = async (view) => {
 };
 
 render();
+// Installable app (full-screen on phones). The worker never stores data; see sw.js.
+if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
