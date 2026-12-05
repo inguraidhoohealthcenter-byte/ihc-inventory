@@ -84,9 +84,10 @@ const PERM_GROUPS = [
   { name: 'Duty roster', roster: true },
   { name: 'Leave balance', perms: [['leave_view', 'View leave balances'], ['leave_edit', 'Adjust balances, joining dates & leave days per year']] },
   { name: 'Reports & settings', perms: [['reports', 'Reports'], ['settings', 'Settings, departments / units & item categories']] },
+  { name: 'Finance', perms: [['pv', 'Payment vouchers (fill in, download, GL codes)']] },
 ];
 const PERM_SHORT = { stock_view: 'Stock', stock_issue: 'Issue', stock_manage: 'Manage stock', equipment_view: 'Equipment', equipment_log: 'Log equipment', equipment_manage: 'Manage equipment',
-  leave_view: 'Leave', leave_edit: 'Edit leave', reports: 'Reports', settings: 'Settings' };
+  leave_view: 'Leave', leave_edit: 'Edit leave', reports: 'Reports', settings: 'Settings', pv: 'Vouchers' };
 
 async function api(method, path, body) {
   const res = await fetch('/api' + path, {
@@ -96,14 +97,55 @@ async function api(method, path, body) {
   });
   let data = {};
   try { data = await res.json(); } catch {}
+  if (method === 'GET') setOffline(res.headers.get('x-ihc-saved-at'));
+  if (data.offline) { setOffline(S.offlineAt || 'none'); throw new Error(path === '/login' || path === '/setup' ? 'No internet connection. Signing in needs a connection.' : data.error); }
   if (res.status === 401 && path !== '/login' && path !== '/me/password') {
-    setToken(null); S.user = null; render();
+    setToken(null); S.user = null; clearOfflineData(); render();
     throw new Error(data.error || 'Please sign in');
   }
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }
 const GET = (p) => api('GET', p);
+
+// ---------------------------------------------------------------------------
+// Read offline: the service worker (sw.js) keeps the last copy of each screen on this device.
+// ---------------------------------------------------------------------------
+const OFFLINE_DATA = 'ihc-data-v1';
+function setOffline(savedAt) {
+  S.offlineAt = savedAt || (navigator.onLine === false ? 'none' : null);
+  const bar = document.getElementById('offlineBar');
+  if (!bar) return;
+  const at = S.offlineAt && S.offlineAt !== 'none' ? new Date(S.offlineAt) : null;
+  bar.classList.toggle('hidden', !S.offlineAt);
+  if (S.offlineAt) bar.innerHTML = html`${icon('wifi-off')}<span><strong>Offline</strong> — ${at ? `showing data saved ${fmtDateTime(at)}` : 'showing saved data'}. Changes can't be saved until you are back online.</span>`.s;
+}
+window.addEventListener('offline', () => setOffline(S.offlineAt || 'none'));
+window.addEventListener('online', () => { setOffline(null); if (S.user) route(); });
+async function clearOfflineData() {
+  try { navigator.serviceWorker?.controller?.postMessage('clear-data'); } catch {}
+  try { if (window.caches) await caches.delete(OFFLINE_DATA); } catch {}
+  try { localStorage.removeItem('ihc_offline_at'); } catch {}
+}
+// After signing in (online), save the main screens for offline use — at most every 6 hours.
+async function prepareOffline(force = false) {
+  if (!('serviceWorker' in navigator) || navigator.onLine === false || !S.user) return 0;
+  let last = 0; try { last = +localStorage.getItem('ihc_offline_at') || 0; } catch {}
+  if (!force && Date.now() - last < 6 * 3600e3) return 0;
+  await navigator.serviceWorker.ready;
+  const t = today(), paths = ['/me', '/meta', '/dashboard'];
+  if (canAnyRoster()) paths.push('/roster-leave', ...Object.keys(ROSTERS).filter(canRoster).map((k) => `/roster/${k}?week=`));
+  if (can('stock_view')) paths.push('/items?', `/movements?from=${addDays(t, -30)}&to=${t}`);
+  if (can('equipment_view')) paths.push('/assets?');
+  if (can('leave_view')) paths.push(`/leave-balance?date=${t}`);
+  if (can('reports')) paths.push('/reports/stock');
+  let n = 0;
+  for (const p of paths) {
+    try { const r = await fetch('/api' + p, { headers: { authorization: 'Bearer ' + S.token } }); if (r.ok) n++; } catch {}
+  }
+  try { localStorage.setItem('ihc_offline_at', String(Date.now())); } catch {}
+  return n;
+}
 const POST = (p, b) => api('POST', p, b ?? {});
 const PUT = (p, b) => api('PUT', p, b ?? {});
 
@@ -303,6 +345,7 @@ async function renderAuth() {
       if (d.password !== d.password2) { err.textContent = 'Passwords do not match'; err.classList.remove('hidden'); return; }
       try {
         const r = await POST('/setup', d);
+        await clearOfflineData();
         setToken(r.token);
         render();
       } catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); }
@@ -326,6 +369,7 @@ async function renderAuth() {
     btn.disabled = true;
     try {
       const r = await POST('/login', formData(e.target));
+      await clearOfflineData();
       setToken(r.token);
       render();
     } catch (ex) { $('#err').textContent = ex.message; $('#err').classList.remove('hidden'); btn.disabled = false; }
@@ -362,6 +406,7 @@ function renderForcePassword() {
 async function logout() {
   try { await POST('/logout'); } catch {}
   setToken(null); S.user = null; S.meta = null; itemCache = null; dashCache = null;
+  await clearOfflineData();
   location.hash = '';
   render();
 }
@@ -388,6 +433,7 @@ const NAV = [
     ['leave', 'plane', 'Leave balance', 'leave_view'],
   ] },
   { group: 'Reports', items: [['reports', 'chart-column', 'Reports & analytics', 'reports']] },
+  { group: 'Finance', items: [['pv', 'receipt', 'Payment vouchers', 'pv']] },
   { group: 'Administration', items: [
     ['suppliers', 'truck', 'Suppliers', 'stock_view'],
     ['settings', 'settings', 'Settings & users', 'settings'],
@@ -436,6 +482,7 @@ function renderShell() {
         <button class="icon-btn" id="bell" aria-label="Notifications" title="Notifications">${icon('bell')}<span class="bubble hidden" data-count></span></button>
         <button class="tb-profile" id="prof" aria-label="Account menu"><span class="avatar">${initials(S.user.full_name)}</span><span class="pname">${S.user.full_name}</span>${icon('chevron-down')}</button>
       </header>
+      <div class="offline-bar hidden" id="offlineBar" role="status"></div>
       <main class="content" id="view"></main>
     </div>
     <nav class="bottom-nav" aria-label="Quick menu">
@@ -579,8 +626,10 @@ async function render() {
   if (S.user.must_change_password) return renderForcePassword();
   await loadMeta();
   renderShell();
+  setOffline(S.offlineAt);
   route();
   refreshAlertCount();
+  setTimeout(() => prepareOffline(), 4000);
 }
 
 // Dashboard figures, shared by the dashboard, alerts page and the bell (kept for 30 s to save database work)
@@ -1541,6 +1590,10 @@ PAGES.settings = async (view, { query }) => {
                 [canAnyRoster(), `#/roster/${firstRoster() || 'hca'}`, 'calendar-days', 'Duty rosters', 'Weekly roster as Excel or PDF'],
                 [can('leave_view'), '#/leave', 'plane', 'Leave balance', 'Leave taken and left for every staff member']].filter((x) => x[0]).map(([, href, ic, l, sub]) => html`<a class="list-row" href="${href}"><span class="lr-ico">${icon(ic)}</span><div class="lr-main"><strong>${l}</strong><span>${sub}</span></div>${icon('chevron-right')}</a>`)}
             </div></div></div>
+          <div class="panel"><div class="panel-head"><h2>${icon('wifi-off')} Offline viewing on this device</h2></div><div class="panel-body">
+            <p class="small muted" style="margin-top:0">Screens you open while online are saved on this device, so they can still be read without internet (stock, transactions, equipment, rosters, leave and reports). Changes need a connection. Saved data is deleted when you sign out.</p>
+            <div class="btn-row"><button class="btn" id="offPrep">${icon('download')} Save main screens now</button><button class="btn danger" id="offClear">${icon('trash-2')} Remove saved data from this device</button></div>
+          </div></div>
         </section>
         <section class="set-sec" data-s="about">
           <div class="panel"><div class="panel-head"><h2>${icon('info')} About this application</h2></div><div class="panel-body">
@@ -1565,6 +1618,8 @@ PAGES.settings = async (view, { query }) => {
   $$('[data-theme-pick]', view).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); S.themeIcon?.(); $$('[data-theme-pick]', view).forEach((x) => x.classList.toggle('active', x === b)); toast('Appearance updated', 'ok'); });
   const saveSettings = (e) => { e.preventDefault(); busy($('button', e.target), async () => { await PUT('/settings', formData(e.target)); await loadMeta(true); toast('Settings saved', 'ok'); dashCache = null; renderShell(); route(); }); };
   $('#sf').onsubmit = saveSettings;
+  $('#offPrep').onclick = (e) => busy(e.currentTarget, async () => { const n = await prepareOffline(true); toast(n ? `${n} screens saved for offline use` : 'Could not save — check the internet connection', n ? 'ok' : 'error'); });
+  $('#offClear').onclick = async () => { if (await confirmBox('Remove saved data', 'Remove the offline copies of screens from this device? Your records in the system are not affected.', 'Remove')) { await clearOfflineData(); toast('Saved offline data removed from this device', 'ok'); } };
   $('#nf').onsubmit = saveSettings;
   if (users) {
     $('#adduser').onclick = () => userForm(null, ua);
@@ -2926,6 +2981,175 @@ function rosterConfigModal(section, d) {
     m.close(); toast('Roster settings saved', 'ok'); route();
   });
 }
+
+// ---------------------------------------------------------------------------
+// Payment vouchers (Excel / PDF in the health centre's PV template)
+// ---------------------------------------------------------------------------
+let pvLib = null;
+const loadPv = async () => (pvLib ||= await import('./pv.js'));
+const PV_DRAFT = 'ihc_pv_draft';
+const pvFile = (v, ext) => `PV_${String(v.pvNo || 'draft').replace(/[^\w-]+/g, '-')}${v.vendor ? '_' + v.vendor.replace(/[^\w-]+/g, '-').slice(0, 40) : ''}.${ext}`;
+function saveBlob(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+PAGES.pv = async (view) => {
+  if (!can('pv')) throw new Error('You do not have access to payment vouchers');
+  const [lib, cfg0] = await Promise.all([loadPv(), GET('/pv/config')]);
+  let cfg = cfg0;
+  const yearOf = (iso) => +(iso || today()).slice(0, 4);
+  const fresh = () => ({ type: 'Budget', account: '', agency: S.settings.center_name ? `R. ${S.settings.center_name.replace(/^R\.\s*/, '')}` : 'R. Inguraidhoo Health Center',
+    date: today(), pvNo: lib.nextPvNo(cfg.latest, yearOf(today())), pvAuto: true, vendor: '', note: '', comments: '', commentsSame: true, currency: 'MVR', rate: 1,
+    invoices: [{ no: '', date: today(), total: '' }], lines: [{ gl: '', amount: '' }], signatories: cfg.signatories.map((g) => ({ ...g })), sigDate: '' });
+  let v = lsGet(PV_DRAFT, null);
+  if (!v || !Array.isArray(v.lines)) v = fresh();
+  if (v.pvAuto) v.pvNo = lib.nextPvNo(cfg.latest, yearOf(v.date));
+  const saveDraft = () => lsSet(PV_DRAFT, v);
+  const glOptions = (sel) => html`<option value="">Choose GL code…</option>${cfg.gl_codes.map((g) => html`<option ${g === sel ? raw('selected') : ''}>${g}</option>`)}${sel && !cfg.gl_codes.includes(sel) ? html`<option selected>${sel}</option>` : ''}<option value="__add">+ Add new GL code…</option>`;
+  const money = (n) => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  const draw = () => {
+    const tt = lib.pvTotals(v);
+    view.innerHTML = html`
+      <div class="page-head"><div><h1>Payment voucher</h1><div class="muted small">Fill in English. The Excel and PDF use the health centre's PV form, with Dhivehi in Faruma and English in Calibri.</div></div>
+        <div class="spacer"></div>
+        <div class="btn-row"><button class="btn" id="pvNew">${icon('plus')} New voucher</button><button class="btn" id="pvCfg">${icon('settings')} PV settings &amp; GL codes</button></div></div>
+      <div class="pv-layout">
+        <div class="pv-form">
+          <div class="panel"><div class="panel-head"><h2>${icon('receipt')} Voucher</h2></div><div class="panel-body form-grid">
+            <div><label>Type</label><select data-f="type">${lib.PV_TYPES.map((x) => html`<option ${x === v.type ? raw('selected') : ''}>${x}</option>`)}</select></div>
+            <div><label>PV number</label><input data-f="pvNo" value="${v.pvNo}" maxlength="60">
+              <div class="field-hint">${v.pvAuto ? html`Next after the latest (${cfg.latest || 'none yet'})` : html`Typed by hand · <a href="#" id="pvAuto">use next number</a>`}</div></div>
+            <div><label>Date</label><input type="date" data-f="date" value="${v.date}"><div class="field-hint">Today by default — change if needed</div></div>
+            <div><label>Account number</label><input data-f="account" value="${v.account}" maxlength="40"></div>
+            <div class="full"><label>Agency</label><input data-f="agency" value="${v.agency}" maxlength="80"></div>
+            <div class="full"><label>Vendor (paid to)</label><input data-f="vendor" value="${v.vendor}" list="pvVendors" maxlength="80" placeholder="e.g. Ekomiko">
+              <datalist id="pvVendors">${(S.meta?.suppliers || []).map((s) => html`<option value="${s.name}">`)}</datalist></div>
+            <div class="full"><label>Note</label><input data-f="note" value="${v.note}" maxlength="200" placeholder="e.g. Payment for Plastic Bags"></div>
+            <div class="full"><label class="check"><input type="checkbox" data-f="commentsSame" ${v.commentsSame ? raw('checked') : ''}> Comments same as note</label>
+              ${v.commentsSame ? '' : html`<input data-f="comments" value="${v.comments}" maxlength="200" style="margin-top:8px" placeholder="Comments">`}</div>
+            <div class="full pv-fixed"><span>Biz. Area <b>${lib.PV_FIXED.bizArea}</b></span><span>Activity <b>${lib.PV_FIXED.activity}</b></span><span>Cost Ctr <b>${lib.PV_FIXED.costCentre}</b></span><span>Fund <b>${lib.PV_FIXED.fund}</b></span><span>Funct Area <b>${lib.PV_FIXED.functArea}</b></span></div>
+          </div></div>
+
+          <div class="panel"><div class="panel-head"><h2>${icon('file-text')} Invoices</h2><span class="spacer"></span>
+            <div style="display:flex;gap:8px;align-items:center"><label style="margin:0">Rate to MVR</label><input type="number" step="any" min="0" data-f="rate" value="${v.rate}" style="width:90px;height:34px"></div></div>
+            <div class="table-wrap"><table class="lines"><thead><tr><th>Invoice no.</th><th>Invoice date</th><th class="num">Total (MVR)</th><th></th></tr></thead><tbody>
+              ${v.invoices.map((inv, i) => html`<tr><td><input data-inv="${i}" data-k="no" value="${inv.no}" maxlength="40" placeholder="INV-…"></td><td><input type="date" data-inv="${i}" data-k="date" value="${inv.date}"></td>
+                <td><input type="number" step="0.01" min="0" data-inv="${i}" data-k="total" value="${inv.total}" style="text-align:right"></td>
+                <td>${v.invoices.length > 1 ? html`<button type="button" class="del" data-delinv="${i}" aria-label="Remove invoice">${icon('trash-2')}</button>` : ''}</td></tr>`)}
+            </tbody><tfoot><tr><td colspan="4"><button type="button" class="btn small" id="addInv">${icon('plus')} Add invoice</button></td></tr></tfoot></table></div></div>
+
+          <div class="panel"><div class="panel-head"><h2>${icon('banknote')} GL lines</h2></div>
+            <div class="table-wrap"><table class="lines"><thead><tr><th>GL code</th><th class="num">Amount (MVR)</th><th></th></tr></thead><tbody>
+              ${v.lines.map((l, i) => html`<tr><td><select data-line="${i}" data-k="gl">${glOptions(l.gl)}</select></td>
+                <td><input type="number" step="0.01" min="0" data-line="${i}" data-k="amount" value="${l.amount}" style="text-align:right"></td>
+                <td>${v.lines.length > 1 ? html`<button type="button" class="del" data-delline="${i}" aria-label="Remove line">${icon('trash-2')}</button>` : ''}</td></tr>`)}
+            </tbody><tfoot><tr><td colspan="3"><button type="button" class="btn small" id="addLine">${icon('plus')} Add GL line</button></td></tr></tfoot></table></div>
+            <div class="panel-body pv-total">
+              <div><span class="muted small">Grand total</span><strong>MVR ${money(tt.mvr)}</strong></div>
+              <div class="pv-words">${lib.amountWords(tt.mvr)}</div>
+              ${tt.inv && Math.abs(tt.inv * tt.rate - tt.mvr) > 0.004 ? html`<div class="rule-warn" style="margin:10px 0 0">Invoice total is MVR ${money(tt.inv * tt.rate)} but the GL lines add up to MVR ${money(tt.mvr)}.</div>` : ''}
+            </div></div>
+
+          <div class="panel"><div class="panel-head"><h2>${icon('pen-line')} Payment authorisation</h2><span class="spacer"></span><span class="small muted">Defaults are set in PV settings</span></div><div class="panel-body">
+            ${v.signatories.map((g, i) => html`<div class="pv-sig"><strong>${g.label}</strong><input data-sig="${i}" data-k="name" value="${g.name}" placeholder="Name" maxlength="80"><input data-sig="${i}" data-k="designation" value="${g.designation}" placeholder="Designation" maxlength="100"></div>`)}
+            <div style="max-width:220px;margin-top:10px"><label>Signature date</label><input type="date" data-f="sigDate" value="${v.sigDate || v.date}"></div>
+          </div></div>
+        </div>
+
+        <div class="pv-side">
+          <div class="panel pv-actions"><div class="panel-body">
+            <div class="pv-big"><span class="muted small">${v.pvNo}</span><strong>MVR ${money(tt.mvr)}</strong><span class="small muted">${v.vendor || 'No vendor yet'}</span></div>
+            <div class="btn-row" style="margin-top:12px"><button class="btn primary" id="pvXls">${icon('file-spreadsheet')} Download Excel</button><button class="btn primary" id="pvPdf">${icon('file-down')} Download PDF</button></div>
+            <div class="field-hint">Downloading saves ${v.pvNo || 'this number'} as the latest PV number, so the next voucher continues from it.</div>
+          </div></div>
+          <div class="panel"><div class="panel-head"><h2>${icon('eye')} Preview</h2></div><div class="panel-body pv-prev" id="pvPrev"></div></div>
+        </div>
+      </div>`.s;
+    wire();
+    preview();
+  };
+  let prevTimer;
+  const preview = () => { clearTimeout(prevTimer); prevTimer = setTimeout(() => { const box = $('#pvPrev', view); if (!box) return; box.innerHTML = ''; const cv = lib.pvCanvas(v, 1.5); cv.style.width = '100%'; cv.style.height = 'auto'; box.appendChild(cv); }, 250); };
+  const soft = () => { saveDraft(); preview(); const tt = lib.pvTotals(v); const big = $('.pv-big strong', view); if (big) big.textContent = 'MVR ' + money(tt.mvr); const tot = $('.pv-total strong', view); if (tot) tot.textContent = 'MVR ' + money(tt.mvr); const w = $('.pv-words', view); if (w) w.textContent = lib.amountWords(tt.mvr); };
+  const addGl = () => new Promise((resolve) => {
+    const m = modal('Add GL code', html`<form class="form-grid"><div class="full"><label>New GL code</label><input name="gl" inputmode="numeric" pattern="[0-9]{3,12}" required placeholder="e.g. 222010"></div></form>`,
+      { foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Add</button>` });
+    $('[data-a=c]', m.el).onclick = () => { m.close(); resolve(null); };
+    $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
+      const f = $('form', m.el); if (!f.reportValidity()) return;
+      const code = f.gl.value.trim();
+      cfg = await PUT('/pv/config', { gl_codes: [...cfg.gl_codes, code] });
+      m.close(); toast(`GL code ${code} added`, 'ok'); resolve(code);
+    });
+  });
+  const wire = () => {
+    $$('[data-f]', view).forEach((el) => {
+      const k = el.dataset.f;
+      const ev = el.tagName === 'SELECT' || el.type === 'checkbox' || el.type === 'date' ? 'change' : 'input';
+      el.addEventListener(ev, () => {
+        if (k === 'commentsSame') { v.commentsSame = el.checked; if (!el.checked && !v.comments) v.comments = v.note; v.comments = v.commentsSame ? v.note : v.comments; saveDraft(); draw(); return; }
+        v[k] = k === 'rate' ? (el.value === '' ? 1 : Number(el.value)) : el.value;
+        if (k === 'note' && v.commentsSame) v.comments = v.note;
+        if (k === 'pvNo') v.pvAuto = false;
+        if (k === 'date' && v.pvAuto) { v.pvNo = lib.nextPvNo(cfg.latest, yearOf(v.date)); const p = $('[data-f=pvNo]', view); if (p) p.value = v.pvNo; }
+        if (k === 'sigDate' && v.sigDate === v.date) v.sigDate = '';
+        soft();
+      });
+    });
+    $$('[data-inv]', view).forEach((el) => el.addEventListener(el.type === 'date' ? 'change' : 'input', () => { v.invoices[+el.dataset.inv][el.dataset.k] = el.value; soft(); }));
+    $$('[data-line]', view).forEach((el) => el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', async () => {
+      const l = v.lines[+el.dataset.line];
+      if (el.value === '__add') { const code = await addGl(); l.gl = code || l.gl; saveDraft(); draw(); return; }
+      l[el.dataset.k] = el.value; soft();
+    }));
+    $$('[data-sig]', view).forEach((el) => el.addEventListener('input', () => { v.signatories[+el.dataset.sig][el.dataset.k] = el.value; soft(); }));
+    $('#addInv', view).onclick = () => { v.invoices.push({ no: '', date: v.date, total: '' }); saveDraft(); draw(); };
+    $('#addLine', view).onclick = () => { v.lines.push({ gl: '', amount: '' }); saveDraft(); draw(); };
+    $$('[data-delinv]', view).forEach((b) => b.onclick = () => { v.invoices.splice(+b.dataset.delinv, 1); saveDraft(); draw(); });
+    $$('[data-delline]', view).forEach((b) => b.onclick = () => { v.lines.splice(+b.dataset.delline, 1); saveDraft(); draw(); });
+    $('#pvAuto', view)?.addEventListener('click', (e) => { e.preventDefault(); v.pvAuto = true; v.pvNo = lib.nextPvNo(cfg.latest, yearOf(v.date)); saveDraft(); draw(); });
+    $('#pvNew', view).onclick = async () => { if (await confirmBox('New voucher', 'Clear this form and start a new voucher with the next PV number?', 'Start new')) { v = fresh(); saveDraft(); draw(); } };
+    $('#pvCfg', view).onclick = () => pvSettings();
+    const check = () => {
+      const tt = lib.pvTotals(v);
+      if (!v.pvNo.trim()) throw new Error('Enter the PV number');
+      if (!v.vendor.trim()) throw new Error('Enter the vendor');
+      if (!tt.lines.length || !tt.mvr) throw new Error('Add at least one GL line with an amount');
+      if (tt.lines.some((l) => !l.gl)) throw new Error('Choose a GL code for every line');
+    };
+    const after = async () => { cfg = await POST('/pv/used', { pv_no: v.pvNo }); toast(`Saved. Latest PV number is now ${cfg.latest}`, 'ok'); };
+    $('#pvXls', view).onclick = (e) => busy(e.currentTarget, async () => { check(); saveBlob(lib.pvXlsx(v), pvFile(v, 'xlsx')); await after(); });
+    $('#pvPdf', view).onclick = (e) => busy(e.currentTarget, async () => { check(); saveBlob(await lib.pvPdf(v), pvFile(v, 'pdf')); await after(); });
+  };
+  const pvSettings = () => {
+    let codes = [...cfg.gl_codes];
+    const m = modal('PV settings & GL codes', html`<form class="form-grid" id="pvCfgF">
+      <div class="full"><label>Latest PV number used</label><input name="latest" value="${cfg.latest}" maxlength="60" placeholder="e.g. PV/1622/2026/0045">
+        <div class="field-hint">Type the last PV number you issued. New vouchers continue from the next number (for example 0045 → 0046). A new year starts again at 0001.</div></div>
+      <div class="full"><label>GL codes</label><div class="pv-codes" id="pvCodes"></div>
+        <div style="display:flex;gap:8px;margin-top:8px"><input id="pvNewCode" inputmode="numeric" placeholder="Add GL code, e.g. 222010" style="max-width:240px"><button type="button" class="btn" id="pvAddCode">${icon('plus')} Add</button></div></div>
+      <div class="full"><label>Default signatures</label>${cfg.signatories.map((g, i) => html`<div class="pv-sig"><input name="label${i}" value="${g.label}" maxlength="40" style="max-width:150px"><input name="name${i}" value="${g.name}" placeholder="Name" maxlength="80"><input name="des${i}" value="${g.designation}" placeholder="Designation" maxlength="100"></div>`)}</div>
+    </form>`, { wide: true, foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save settings</button>` });
+    const drawCodes = () => { $('#pvCodes', m.el).innerHTML = html`${codes.map((c) => html`<span class="pv-code">${c}<button type="button" data-rm="${c}" aria-label="Remove ${c}">${icon('x')}</button></span>`)}`.s;
+      $$('[data-rm]', m.el).forEach((b) => b.onclick = () => { codes = codes.filter((x) => x !== b.dataset.rm); drawCodes(); }); };
+    drawCodes();
+    const addCode = () => { const inp = $('#pvNewCode', m.el); const c = inp.value.trim(); if (!/^\d{3,12}$/.test(c)) { toast('GL code should be numbers only', 'error'); return; } if (!codes.includes(c)) codes = [...codes, c].sort(); inp.value = ''; drawCodes(); };
+    $('#pvAddCode', m.el).onclick = addCode;
+    $('#pvNewCode', m.el).onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); addCode(); } };
+    $('[data-a=c]', m.el).onclick = m.close;
+    $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
+      const f = $('#pvCfgF', m.el);
+      cfg = await PUT('/pv/config', { latest: f.latest.value, gl_codes: codes, signatories: [0, 1, 2, 3].map((i) => ({ label: f['label' + i].value, name: f['name' + i].value, designation: f['des' + i].value })) });
+      if (v.pvAuto) v.pvNo = lib.nextPvNo(cfg.latest, yearOf(v.date));
+      m.close(); toast('PV settings saved', 'ok'); saveDraft(); draw();
+    });
+  };
+  draw();
+};
 
 PAGES.account = async (view) => {
   view.innerHTML = html`<div class="page-head"><h1>My account</h1></div>
