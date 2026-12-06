@@ -529,6 +529,21 @@ route('GET', '/pv/doc', async ({ user, url }) => {
   if (!r) fail(404, `${no} is not saved`);
   return { ...pvSummary(r.key, r.value), voucher: JSON.parse(r.value).voucher };
 });
+// Every saved voucher for one year (by the year in the PV number, else the PV date), in PV number order
+route('GET', '/pv/export', async ({ user, url }) => {
+  needPerm(user, 'pv');
+  const year = +url.searchParams.get('year');
+  if (!(year >= 2000 && year <= 2100)) fail(400, 'Choose a year');
+  const rows = await q(`select key, value from settings where key like 'pvdoc:%'`);
+  const out = [];
+  for (const r of rows) {
+    let d; try { d = JSON.parse(r.value); } catch { continue; }
+    const no = r.key.slice(PV_DOC.length), k = pvKey(no);
+    const y = k ? k[0] : +String(d.voucher?.date || '').slice(0, 4);
+    if (y === year) out.push({ pv_no: no, seq: k ? k[1] : 0, voucher: d.voucher, saved_at: d.saved_at || '', saved_by: d.saved_by || '' });
+  }
+  return out.sort((a, b) => a.seq - b.seq || a.pv_no.localeCompare(b.pv_no)).map(({ seq, ...x }) => x);
+});
 route('POST', '/pv/save', async ({ user, body }) => {
   needPerm(user, 'pv');
   const no = pvNoClean(body.pv_no);
