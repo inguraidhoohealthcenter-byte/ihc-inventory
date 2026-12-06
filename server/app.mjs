@@ -171,7 +171,7 @@ function need(user, role) {
 }
 
 async function getSettings() {
-  const rows = await q(`select key, value from settings`);
+  const rows = await q(`select key, value from settings where key not like 'pvdoc:%'`);
   return Object.fromEntries(rows.map((r) => [r.key, r.value]));
 }
 async function warnDays() {
@@ -499,6 +499,60 @@ route('POST', '/pv/used', async ({ user, body }) => {
   const c = await pvConfig();
   if (!c.latest || pvNewer(no, c.latest)) { c.latest = no; await savePvConfig(c); }
   return c;
+});
+
+// Saved vouchers (PV history). Each voucher is one row in the settings table, key 'pvdoc:<PV number>',
+// so no new tables are needed. Saving the same PV number again replaces it only when asked to.
+const PV_DOC = 'pvdoc:';
+const pvSummary = (key, value) => {
+  let d = {}; try { d = JSON.parse(value); } catch {}
+  const v = d.voucher || {};
+  const lines = Array.isArray(v.lines) ? v.lines : [];
+  const rate = Number(v.rate) || 1;
+  const total = Math.round(lines.reduce((a, l) => a + Math.round((Number(l.amount) || 0) * rate * 100) / 100, 0) * 100) / 100;
+  return { pv_no: key.slice(PV_DOC.length), date: v.date || '', type: v.type || '', vendor: v.vendor || '', note: v.note || '', total,
+    gl: [...new Set(lines.map((l) => l.gl).filter(Boolean))], saved_at: d.saved_at || '', saved_by: d.saved_by || '', created_at: d.created_at || d.saved_at || '', created_by: d.created_by || d.saved_by || '' };
+};
+route('GET', '/pv/history', async ({ user }) => {
+  needPerm(user, 'pv');
+  const rows = await q(`select key, value from settings where key like 'pvdoc:%'`);
+  return rows.map((r) => pvSummary(r.key, r.value)).sort((a, b) => {
+    const x = pvKey(a.pv_no), y = pvKey(b.pv_no);
+    if (x && y && (x[0] !== y[0] || x[1] !== y[1])) return y[0] - x[0] || y[1] - x[1];
+    return String(b.saved_at).localeCompare(String(a.saved_at));
+  });
+});
+route('GET', '/pv/doc', async ({ user, url }) => {
+  needPerm(user, 'pv');
+  const no = pvNoClean(url.searchParams.get('no'));
+  const r = await q1(`select key, value from settings where key = $1`, [PV_DOC + no]);
+  if (!r) fail(404, `${no} is not saved`);
+  return { ...pvSummary(r.key, r.value), voucher: JSON.parse(r.value).voucher };
+});
+route('POST', '/pv/save', async ({ user, body }) => {
+  needPerm(user, 'pv');
+  const no = pvNoClean(body.pv_no);
+  if (!no) fail(400, 'PV number is required');
+  const v = body.voucher;
+  if (!v || typeof v !== 'object' || !Array.isArray(v.lines) || !Array.isArray(v.invoices)) fail(400, 'Voucher details are missing');
+  const text = JSON.stringify(v);
+  if (text.length > 100000) fail(400, 'This voucher is too large to save');
+  const old = await q1(`select value from settings where key = $1`, [PV_DOC + no]);
+  let prev = {}; try { prev = old ? JSON.parse(old.value) : {}; } catch {}
+  if (old && !body.replace) fail(409, `${no} is already saved`);
+  const now = new Date().toISOString(), who = user.full_name || user.username;
+  const doc = { voucher: { ...v, pvNo: no }, saved_at: now, saved_by: who, created_at: prev.created_at || now, created_by: prev.created_by || who };
+  await q(`insert into settings(key, value) values ($1, $2) on conflict (key) do update set value = excluded.value`, [PV_DOC + no, JSON.stringify(doc)]);
+  const c = await pvConfig();
+  if (!c.latest || pvNewer(no, c.latest)) { c.latest = no; await savePvConfig(c); }
+  return { saved: pvSummary(PV_DOC + no, JSON.stringify(doc)), config: c, replaced: !!old };
+});
+route('DELETE', '/pv/doc', async ({ user, url }) => {
+  if (!user) fail(401, 'Please sign in');
+  if (user.role !== 'admin') fail(403, 'Only an administrator can delete a saved voucher');
+  const no = pvNoClean(url.searchParams.get('no'));
+  await q(`delete from settings where key = $1`, [PV_DOC + no]);
+  return { ok: true };
 });
 
 // ----- Items -----
