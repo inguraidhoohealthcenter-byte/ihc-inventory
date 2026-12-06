@@ -103,7 +103,7 @@ async function api(method, path, body) {
     setToken(null); S.user = null; clearOfflineData(); render();
     throw new Error(data.error || 'Please sign in');
   }
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (!res.ok) { const err = new Error(data.error || `Request failed (${res.status})`); err.status = res.status; throw err; }
   return data;
 }
 const GET = (p) => api('GET', p);
@@ -2998,12 +2998,13 @@ function saveBlob(blob, name) {
 
 PAGES.pv = async (view) => {
   if (!can('pv')) throw new Error('You do not have access to payment vouchers');
-  const [lib, cfg0] = await Promise.all([loadPv(), GET('/pv/config')]);
+  const [lib, cfg0, hist0] = await Promise.all([loadPv(), GET('/pv/config'), GET('/pv/history').catch(() => null)]);
   let cfg = cfg0;
+  let hist = hist0, histQ = '', histAll = false;
   const yearOf = (iso) => +(iso || today()).slice(0, 4);
   const fresh = () => ({ type: 'Budget', account: '', agency: S.settings.center_name ? `R. ${S.settings.center_name.replace(/^R\.\s*/, '')}` : 'R. Inguraidhoo Health Center',
     date: today(), pvNo: lib.nextPvNo(cfg.latest, yearOf(today())), pvAuto: true, vendor: '', note: '', comments: '', commentsSame: true, currency: 'MVR', rate: 1,
-    invoices: [{ no: '', date: today(), total: '' }], lines: [{ gl: '', amount: '' }], signatories: cfg.signatories.map((g) => ({ ...g })), sigDate: '' });
+    invoices: [{ no: '', date: today(), total: '' }], lines: [{ gl: '', amount: '' }], signatories: cfg.signatories.map((g) => ({ ...g })), sigDate: '', savedNo: '' });
   let v = lsGet(PV_DRAFT, null);
   if (!v || !Array.isArray(v.lines)) v = fresh();
   if (v.pvAuto) v.pvNo = lib.nextPvNo(cfg.latest, yearOf(v.date));
@@ -3063,14 +3064,84 @@ PAGES.pv = async (view) => {
         <div class="pv-side">
           <div class="panel pv-actions"><div class="panel-body">
             <div class="pv-big"><span class="muted small">${v.pvNo}</span><strong>MVR ${money(tt.mvr)}</strong><span class="small muted">${v.vendor || 'No vendor yet'}</span></div>
-            <div class="btn-row" style="margin-top:12px"><button class="btn primary" id="pvXls">${icon('file-spreadsheet')} Download Excel</button><button class="btn primary" id="pvPdf">${icon('file-down')} Download PDF</button></div>
-            <div class="field-hint">Downloading saves ${v.pvNo || 'this number'} as the latest PV number, so the next voucher continues from it.</div>
+            ${v.savedNo && v.savedNo === v.pvNo ? html`<div class="pv-saved">${icon('circle-check')} Saved in PV history</div>` : ''}
+            <div class="pv-btns" style="margin-top:12px"><button class="btn primary" id="pvSave">${icon('save')} Save</button><button class="btn" id="pvPrint">${icon('printer')} Print</button>
+              <button class="btn" id="pvXls">${icon('file-spreadsheet')} Excel</button><button class="btn" id="pvPdf">${icon('file-down')} PDF</button></div>
+            <div class="field-hint">Save, Print, Excel and PDF all keep this voucher in PV history under ${v.pvNo || 'its PV number'}, and the next voucher continues from that number.</div>
           </div></div>
           <div class="panel"><div class="panel-head"><h2>${icon('eye')} Preview</h2></div><div class="panel-body pv-prev" id="pvPrev"></div></div>
         </div>
-      </div>`.s;
+      </div>
+      <div class="panel" id="pvHist" style="margin-top:18px"></div>`.s;
+    drawHist();
     wire();
     preview();
+  };
+  // ----- PV history -----
+  const loadHist = async () => { try { hist = await GET('/pv/history'); } catch { /* keep what we have */ } drawHist(); };
+  const drawHist = () => {
+    const box = $('#pvHist', view); if (!box) return;
+    const term = histQ.trim().toLowerCase();
+    const list = (hist || []).filter((h) => !term || [h.pv_no, h.vendor, h.note, h.type, h.date, h.saved_by, ...(h.gl || [])].join(' ').toLowerCase().includes(term));
+    const shown = histAll || term ? list : list.slice(0, 15);
+    box.innerHTML = html`<div class="panel-head"><h2>${icon('history')} PV history</h2><span class="muted small">${hist ? `${hist.length} saved` : ''}</span><span class="spacer"></span>
+        <input type="search" id="pvHistQ" value="${histQ}" placeholder="Search PV no, vendor, GL…" style="max-width:260px;height:36px"></div>
+      ${hist === null ? html`<div class="panel-body muted">PV history could not be loaded. Check the connection and open this page again.</div>`
+        : !list.length ? html`<div class="panel-body muted">${term ? 'No saved voucher matches your search.' : 'No vouchers saved yet. Use Save, Print, Excel or PDF and the voucher appears here.'}</div>`
+        : html`<div class="table-wrap"><table class="pv-hist"><thead><tr><th>PV number</th><th>Date</th><th>Vendor</th><th>Type</th><th class="num">Amount (MVR)</th><th>Saved by</th><th></th></tr></thead><tbody>
+          ${shown.map((h) => html`<tr data-open="${h.pv_no}" class="clickable"><td><b>${h.pv_no}</b></td><td>${h.date ? fmtDate(h.date) : '—'}</td><td>${h.vendor || '—'}${h.note ? html`<div class="muted small">${h.note}</div>` : ''}</td><td>${h.type}</td>
+            <td class="num">${money(h.total)}</td><td>${h.saved_by}<div class="muted small">${h.saved_at ? new Date(h.saved_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : ''}</div></td><td><button class="btn small" data-open="${h.pv_no}">${icon('eye')} View</button></td></tr>`)}
+          </tbody></table></div>${list.length > shown.length ? html`<div class="panel-body"><button class="btn small" id="pvHistAll">Show all ${list.length}</button></div>` : ''}`}`.s;
+    const q = $('#pvHistQ', box);
+    q.oninput = () => { histQ = q.value; const pos = q.selectionStart; drawHist(); const q2 = $('#pvHistQ', view); q2.focus(); q2.setSelectionRange(pos, pos); };
+    $('#pvHistAll', box)?.addEventListener('click', () => { histAll = true; drawHist(); });
+    $$('[data-open]', box).forEach((el) => el.addEventListener('click', (e) => { e.stopPropagation(); openSaved(el.dataset.open); }));
+  };
+  const busyForm = () => v.savedNo !== v.pvNo && (v.vendor.trim() || v.lines.some((l) => Number(l.amount)));
+  const openSaved = async (no) => {
+    let doc;
+    try { doc = await GET('/pv/doc?no=' + encodeURIComponent(no)); } catch (e) { toast(e.message, 'error'); return; }
+    const sv = { ...fresh(), ...doc.voucher, pvNo: doc.pv_no, pvAuto: false, savedNo: doc.pv_no };
+    const m = modal(`${doc.pv_no}`, html`<div class="pv-view-meta"><span><b>${doc.vendor || '—'}</b></span><span>MVR ${money(doc.total)}</span><span>${doc.type}</span><span>${doc.date ? fmtDate(doc.date) : ''}</span>
+        <span class="muted small">Saved by ${doc.saved_by}${doc.saved_at ? ' · ' + new Date(doc.saved_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : ''}</span></div>
+      <div class="pv-prev pv-view" id="pvViewPrev"></div>`, { wide: true,
+      foot: html`${S.user.is_admin ? html`<button class="btn danger" data-a="del" style="margin-right:auto">${icon('trash-2')} Delete</button>` : ''}
+        <button class="btn" data-a="copy">${icon('copy')} Copy as new</button><button class="btn" data-a="edit">${icon('pencil')} Open to edit</button>
+        <button class="btn" data-a="xls">${icon('file-spreadsheet')} Excel</button><button class="btn" data-a="pdf">${icon('file-down')} PDF</button><button class="btn primary" data-a="print">${icon('printer')} Print</button>` });
+    await lib.loadPvFonts();
+    const cv = lib.pvCanvas(sv, 1.6); cv.style.width = '100%'; cv.style.height = 'auto'; $('#pvViewPrev', m.el)?.appendChild(cv);
+    $('[data-a=print]', m.el).onclick = (e) => busy(e.currentTarget, () => lib.pvPrint(sv));
+    $('[data-a=pdf]', m.el).onclick = (e) => busy(e.currentTarget, async () => saveBlob(await lib.pvPdf(sv), pvFile(sv, 'pdf')));
+    $('[data-a=xls]', m.el).onclick = () => saveBlob(lib.pvXlsx(sv), pvFile(sv, 'xlsx'));
+    $('[data-a=edit]', m.el).onclick = async () => {
+      if (busyForm() && !(await confirmBox('Open saved voucher', 'The form has a voucher that is not saved yet. Replace it with this saved voucher?', 'Open'))) return;
+      m.close(); v = sv; saveDraft(); draw(); window.scrollTo({ top: 0, behavior: 'smooth' }); toast(`${doc.pv_no} opened. Save keeps the changes under the same number.`, 'ok');
+    };
+    $('[data-a=copy]', m.el).onclick = async () => {
+      if (busyForm() && !(await confirmBox('Copy as new voucher', 'The form has a voucher that is not saved yet. Replace it with a copy of this one?', 'Copy'))) return;
+      m.close();
+      v = { ...sv, pvAuto: true, savedNo: '', date: today(), sigDate: '', pvNo: lib.nextPvNo(cfg.latest, yearOf(today())), invoices: sv.invoices.map((i) => ({ ...i, no: '', date: today() })) };
+      saveDraft(); draw(); window.scrollTo({ top: 0, behavior: 'smooth' }); toast(`Copied as ${v.pvNo}. Check the invoice details, then save.`, 'ok');
+    };
+    $('[data-a=del]', m.el)?.addEventListener('click', async () => {
+      if (!(await confirmBox(`Delete ${doc.pv_no}`, `${doc.pv_no} (${doc.vendor || 'no vendor'}, MVR ${money(doc.total)}) will be removed from PV history. This cannot be undone.`, 'Delete'))) return;
+      try { await api('DELETE', '/pv/doc?no=' + encodeURIComponent(doc.pv_no)); } catch (e) { toast(e.message, 'error'); return; }
+      m.close(); if (v.savedNo === doc.pv_no) { v.savedNo = ''; saveDraft(); draw(); } toast(`${doc.pv_no} deleted`, 'ok'); loadHist();
+    });
+  };
+  // Save to history. Returns false when the person chose not to replace an existing PV with the same number.
+  const saveHist = async () => {
+    const body = { pv_no: v.pvNo.trim(), voucher: { ...v, pvNo: v.pvNo.trim() }, replace: v.savedNo === v.pvNo.trim() };
+    let r;
+    try { r = await POST('/pv/save', body); } catch (e) {
+      if (e.status !== 409) throw e;
+      const old = (hist || []).find((h) => h.pv_no === body.pv_no);
+      if (!(await confirmBox(`${body.pv_no} is already saved`, `${old ? `It was saved for ${old.vendor || 'no vendor'}, MVR ${money(old.total)}. ` : ''}Replace the saved copy with this voucher? To keep both, cancel and change the PV number.`, 'Replace'))) return false;
+      r = await POST('/pv/save', { ...body, replace: true });
+    }
+    cfg = r.config; v.pvNo = body.pv_no; v.savedNo = body.pv_no; v.pvAuto = false; saveDraft();
+    hist = [r.saved, ...(hist || []).filter((h) => h.pv_no !== body.pv_no)];
+    return true;
   };
   let prevTimer;
   const preview = () => { clearTimeout(prevTimer); prevTimer = setTimeout(async () => { await lib.loadPvFonts(); const box = $('#pvPrev', view); if (!box) return; box.innerHTML = ''; const cv = lib.pvCanvas(v, 1.5); cv.style.width = '100%'; cv.style.height = 'auto'; box.appendChild(cv); }, 250); };
@@ -3121,9 +3192,21 @@ PAGES.pv = async (view) => {
       if (!tt.lines.length || !tt.mvr) throw new Error('Add at least one GL line with an amount');
       if (tt.lines.some((l) => !l.gl)) throw new Error('Choose a GL code for every line');
     };
-    const after = async () => { cfg = await POST('/pv/used', { pv_no: v.pvNo }); toast(`Saved. Latest PV number is now ${cfg.latest}`, 'ok'); };
-    $('#pvXls', view).onclick = (e) => busy(e.currentTarget, async () => { check(); saveBlob(lib.pvXlsx(v), pvFile(v, 'xlsx')); await after(); });
-    $('#pvPdf', view).onclick = (e) => busy(e.currentTarget, async () => { check(); saveBlob(await lib.pvPdf(v), pvFile(v, 'pdf')); await after(); });
+    // Every output keeps the voucher in PV history first; if saving fails (no internet), the file is still made
+    const out = (make) => async (e) => {
+      const btn = e.currentTarget;
+      await busy(btn, async () => {
+        check();
+        let saved = false;
+        try { if (!(await saveHist())) return; saved = true; } catch (err) { toast(`Not saved to PV history: ${err.message}`, 'error'); }
+        await make();
+        if (saved) { draw(); toast(`${v.pvNo} saved in PV history`, 'ok'); }
+      });
+    };
+    $('#pvSave', view).onclick = (e) => busy(e.currentTarget, async () => { check(); if (await saveHist()) { draw(); toast(`${v.pvNo} saved in PV history`, 'ok'); } });
+    $('#pvPrint', view).onclick = out(() => lib.pvPrint(v));
+    $('#pvXls', view).onclick = out(async () => saveBlob(lib.pvXlsx(v), pvFile(v, 'xlsx')));
+    $('#pvPdf', view).onclick = out(async () => saveBlob(await lib.pvPdf(v), pvFile(v, 'pdf')));
   };
   const pvSettings = () => {
     let codes = [...cfg.gl_codes];

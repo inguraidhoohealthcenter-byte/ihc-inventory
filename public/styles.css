@@ -890,6 +890,15 @@ a.list-row:hover { background: var(--hover); text-decoration: none; }
 .pv-big { display: flex; flex-direction: column; gap: 2px; }
 .pv-big strong { font-size: 1.6rem; letter-spacing: -.02em; }
 .pv-actions .btn-row .btn { flex: 1; }
+.pv-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pv-btns .btn { justify-content: center; }
+.pv-saved { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; font-size: .8rem; font-weight: 600; color: var(--secondary); }
+.pv-saved svg.i { width: 16px; height: 16px; }
+.pv-hist tr.clickable { cursor: pointer; }
+.pv-hist tr.clickable:hover td { background: var(--hover, rgba(13, 148, 136, .06)); }
+.pv-view-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; margin-bottom: 12px; }
+.pv-view { border-radius: var(--radius); max-height: 62vh; overflow: auto; }
+
 .pv-fixed { display: flex; flex-wrap: wrap; gap: 6px; }
 .pv-fixed span { font-size: .76rem; color: var(--muted); background: var(--hover); border: 1px solid var(--line); border-radius: 8px; padding: 4px 9px; }
 .pv-fixed b { color: var(--text); font-weight: 600; margin-left: 3px; }

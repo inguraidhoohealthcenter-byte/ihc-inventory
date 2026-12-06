@@ -247,37 +247,51 @@ export function pvCanvas(v, scale = 3) {
     const numeric = typeof c.val === 'number' && !c.rich;
     const align = xf.h || (numeric ? 'right' : 'left');
     g.save();
-    g.fillStyle = '#000'; g.textBaseline = 'middle';
+    g.fillStyle = '#000'; g.textBaseline = 'alphabetic';
     let shrink = 1;
     const px = (f) => (f === font.name ? font.sz : f === 'Faruma' ? 10 : 11) * 96 / 72 * shrink;
     const fontOf = (f) => `${font.b || c.rich ? 'bold ' : ''}${px(f)}px ${fam(f)}`;
-    const widthOf = (s, f) => { g.font = fontOf(f); return g.measureText(s).width; };
-    let total = parts.reduce((a, [s, f]) => a + widthOf(s, f), 0);
-    // Slightly too wide (fonts differ a little between devices): shrink a bit before wrapping
-    if (total > x2 - x1 - 4 && total < (x2 - x1 - 4) / 0.7) { shrink = (x2 - x1 - 4) / total; total = parts.reduce((a, [s, f]) => a + widthOf(s, f), 0); }
-    let lines = [parts];
-    if (xf.w && total > x2 - x1 - 6 && parts.length === 1) { // wrap words
-      const words = parts[0][0].split(/\s+/); lines = []; let cur = '';
-      for (const w of words) { const tryS = cur ? cur + ' ' + w : w; if (widthOf(tryS, parts[0][1]) > x2 - x1 - 6 && cur) { lines.push([[cur, parts[0][1]]]); cur = w; } else cur = tryS; }
-      if (cur) lines.push([[cur, parts[0][1]]]);
+    const meas = (s, f) => {
+      g.font = fontOf(f); const m = g.measureText(s); const p = px(f);
+      // Thaana marks sit well above and below the letters, so use the real ink size; Latin keeps a steady baseline
+      const th = THAANA.test(s);
+      return { w: m.width, a: Math.max(m.actualBoundingBoxAscent || 0, p * (th ? 0.6 : 0.74)), d: Math.max(m.actualBoundingBoxDescent || 0, p * (th ? 0.25 : 0.2)) };
+    };
+    const gap = (ln, i) => (i < ln.length - 1 && (THAANA.test(ln[i][0]) || THAANA.test(ln[i + 1][0])) ? 4 : 0);
+    const lineW = (ln) => ln.reduce((a, [s, f], i) => a + meas(s, f).w + gap(ln, i), 0);
+    const availW = x2 - x1 - (parts.some(([q]) => THAANA.test(q)) ? 10 : 6), availH = y2 - y1 - 3;
+    let lines, lineM, blockH;
+    // Fit the text inside its box: wrap where Excel would, and make the letters smaller rather than let them cross a border
+    for (;;) {
+      lines = [parts];
+      if (xf.w && parts.length === 1 && lineW(parts) > availW) {
+        const words = parts[0][0].split(/\s+/).filter(Boolean); lines = []; let cur = '';
+        for (const w of words) { const tryS = cur ? cur + ' ' + w : w; if (meas(tryS, parts[0][1]).w > availW && cur) { lines.push([[cur, parts[0][1]]]); cur = w; } else cur = tryS; }
+        if (cur) lines.push([[cur, parts[0][1]]]);
+      }
+      lineM = lines.map((ln) => { const ms = ln.filter(([s]) => s).map(([s, f]) => meas(s, f)); return { a: Math.max(...ms.map((m) => m.a)), d: Math.max(...ms.map((m) => m.d)), w: lineW(ln) }; });
+      blockH = lineM.reduce((a, m) => a + m.a + m.d, 0) + (lines.length - 1) * 1.5;
+      if ((Math.max(...lineM.map((m) => m.w)) <= availW && blockH <= availH) || shrink <= 0.5) break;
+      shrink -= 0.03;
     }
-    const lh = px(font.name) * 1.2;
-    const blockH = lh * lines.length;
-    let ty = xf.v === 'center' ? (y1 + y2) / 2 - blockH / 2 + lh / 2 : xf.v === 'top' ? y1 + lh / 2 + 1 : y2 - blockH + lh / 2 - 2;
-    for (const ln of lines) {
-      const lw = ln.reduce((a, [s, f]) => a + widthOf(s, f), 0);
-      let tx = align === 'center' || align === 'centerContinuous' ? (x1 + x2) / 2 - lw / 2 : align === 'right' ? x2 - 3 - lw : x1 + 3;
-      for (const [s, f] of ln) {
+    let top = xf.v === 'center' ? (y1 + y2) / 2 - blockH / 2 : xf.v === 'top' ? y1 + 2.5 : y2 - 2 - blockH;
+    top = Math.max(y1 + 1.5, Math.min(top, y2 - 1.5 - blockH));
+    lines.forEach((ln, li) => {
+      const M = lineM[li]; const base = top + M.a;
+      let tx = align === 'center' || align === 'centerContinuous' ? (x1 + x2) / 2 - M.w / 2 : align === 'right' ? x2 - (ln.some(([q]) => THAANA.test(q)) ? 6 : 3) - M.w : x1 + 3;
+      tx = Math.max(x1 + 2, tx);
+      ln.forEach(([s, f], i) => {
+        if (!s) return;
         g.font = fontOf(f);
         g.direction = THAANA.test(s) ? 'rtl' : 'ltr';
         g.textAlign = g.direction === 'rtl' ? 'right' : 'left';
         const w = g.measureText(s).width;
-        g.fillText(s, g.direction === 'rtl' ? tx + w : tx, ty);
-        if (font.u && !c.rich) g.fillRect(tx, ty + px(f) * 0.45, w, 0.8);
-        tx += w + (THAANA.test(s) && ln.length > 1 ? 4 : 0);
-      }
-      ty += lh;
-    }
+        g.fillText(s, g.direction === 'rtl' ? tx + w : tx, base);
+        if (font.u && !c.rich) g.fillRect(tx, base + 1.5, w, 0.8);
+        tx += w + gap(ln, i);
+      });
+      top += M.a + M.d + 1.5;
+    });
     g.restore();
   }
   // borders
@@ -332,4 +346,24 @@ export async function pvPdf(v) {
   const xref = pos;
   push(`xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offs.map((o) => String(o).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R /Info ${objs.length} 0 R >>\nstartxref\n${xref}\n%%EOF`);
   return new Blob(parts, { type: 'application/pdf' });
+}
+
+// Print on A4 from this device: the drawn voucher goes into a hidden frame and the browser's print window opens
+export async function pvPrint(v) {
+  await loadPvFonts();
+  if (document.fonts?.load) await Promise.all(['bold 13px "IHC Faruma"', '15px "Calibri"', '15px "Carlito"'].map((f) => document.fonts.load(f).catch(() => {})));
+  const url = pvCanvas(v, 3.2).toDataURL('image/png');
+  document.getElementById('pvPrintFrame')?.remove();
+  const fr = document.createElement('iframe');
+  fr.id = 'pvPrintFrame'; fr.setAttribute('aria-hidden', 'true'); fr.tabIndex = -1;
+  fr.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+  document.body.appendChild(fr);
+  const d = fr.contentDocument;
+  d.open();
+  d.write(`<!DOCTYPE html><html><head><title>Payment Voucher ${String(v.pvNo || '').replace(/[<>&"]/g, '')}</title><style>@page{size:A4 portrait;margin:8mm}html,body{margin:0;padding:0;background:#fff}img{display:block;width:100%;height:auto}</style></head><body><img alt=""></body></html>`);
+  d.close();
+  const img = d.querySelector('img');
+  await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('Could not prepare the page for printing')); img.src = url; });
+  fr.contentWindow.focus();
+  fr.contentWindow.print();
 }
