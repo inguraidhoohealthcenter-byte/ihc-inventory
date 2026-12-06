@@ -915,3 +915,5 @@ a.list-row:hover { background: var(--hover); text-decoration: none; }
 .pv-code svg.i { width: 14px; height: 14px; }
 @media (max-width: 1200px) { .pv-layout { grid-template-columns: minmax(0, 1fr); } .pv-side { position: static; } }
 @media (max-width: 720px) { .pv-sig { grid-template-columns: minmax(0, 1fr); } }
+.pv-exp { display: inline-flex; gap: 6px; align-items: center; }
+@media (max-width: 640px) { #pvHist .panel-head { flex-wrap: wrap; } #pvHist .panel-head .spacer { display: none; } #pvHist #pvHistQ { max-width: none !important; flex: 1 1 100%; } }

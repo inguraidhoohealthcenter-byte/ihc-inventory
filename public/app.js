@@ -188,6 +188,7 @@ function downloadExcel(filename, headers, rows, opts = {}) {
     subtitle: [S.settings.center_address, opts.period, `Exported ${fmtDateTime(new Date())} by ${S.user.full_name}`].filter(Boolean).join('  ·  '),
     sheet: opts.title || 'Export',
     totals: opts.totals,
+    text: opts.text,
     tint: opts.tint,
     cellTint: opts.cellTint,
   });
@@ -3085,7 +3086,9 @@ PAGES.pv = async (view) => {
     const list = (hist || []).filter((h) => !term || [h.pv_no, h.vendor, h.note, h.type, h.date, h.saved_by, ...(h.gl || [])].join(' ').toLowerCase().includes(term));
     const shown = histAll || term ? list : list.slice(0, 15);
     box.innerHTML = html`<div class="panel-head"><h2>${icon('history')} PV history</h2><span class="muted small">${hist ? `${hist.length} saved` : ''}</span><span class="spacer"></span>
-        <input type="search" id="pvHistQ" value="${histQ}" placeholder="Search PV no, vendor, GL…" style="max-width:260px;height:36px"></div>
+        <input type="search" id="pvHistQ" value="${histQ}" placeholder="Search PV no, vendor, GL…" style="max-width:260px;height:36px">
+        ${hist && hist.length ? html`<span class="pv-exp"><select id="pvExpY" aria-label="Year to export" style="height:36px">${histYears().map((y) => html`<option ${y === new Date().getFullYear() ? 'selected' : ''}>${y}</option>`)}</select>
+          <button class="btn small" id="pvExp" title="All saved vouchers for this year in one Excel sheet, in PV number order">${icon('file-spreadsheet')} Excel</button></span>` : ''}</div>
       ${hist === null ? html`<div class="panel-body muted">PV history could not be loaded. Check the connection and open this page again.</div>`
         : !list.length ? html`<div class="panel-body muted">${term ? 'No saved voucher matches your search.' : 'No vouchers saved yet. Use Save, Print, Excel or PDF and the voucher appears here.'}</div>`
         : html`<div class="table-wrap"><table class="pv-hist"><thead><tr><th>PV number</th><th>Date</th><th>Vendor</th><th>Type</th><th class="num">Amount (MVR)</th><th>Saved by</th><th></th></tr></thead><tbody>
@@ -3095,7 +3098,34 @@ PAGES.pv = async (view) => {
     const q = $('#pvHistQ', box);
     q.oninput = () => { histQ = q.value; const pos = q.selectionStart; drawHist(); const q2 = $('#pvHistQ', view); q2.focus(); q2.setSelectionRange(pos, pos); };
     $('#pvHistAll', box)?.addEventListener('click', () => { histAll = true; drawHist(); });
+    $('#pvExp', box)?.addEventListener('click', (e) => busy(e.currentTarget, () => exportYear(+$('#pvExpY', box).value)));
     $$('[data-open]', box).forEach((el) => el.addEventListener('click', (e) => { e.stopPropagation(); openSaved(el.dataset.open); }));
+  };
+  const histYears = () => {
+    const ys = new Set((hist || []).map((h) => { const m = String(h.pv_no).match(/(\d{4})\D+\d+\s*$/); return m ? +m[1] : +String(h.date).slice(0, 4); }).filter((y) => y > 2000));
+    ys.add(new Date().getFullYear());
+    return [...ys].sort((a, b) => b - a);
+  };
+  // One sheet for the year: one row per voucher, in PV number order
+  const exportYear = async (year) => {
+    const docs = await GET('/pv/export?year=' + year);
+    if (!docs.length) { toast(`No saved vouchers for ${year}`, 'error'); return; }
+    const dd = (iso) => (iso ? fmtDate(iso) : '');
+    const join = (a) => a.filter((x) => x !== '' && x != null).join(', ');
+    const H = ['PV No', 'PV Date', 'Type', 'Vendor', 'Note', 'Invoice No.', 'Invoice Date', 'Invoice Total', 'GL Code', 'GL Breakdown', 'Currency', 'Exchange Rate',
+      'Amount (Doc Curr)', 'Amount (MVR)', 'Amount in Words', 'Comments', 'Account No.', 'Saved by', 'Saved on'];
+    const rows = docs.map(({ pv_no, voucher: x, saved_by, saved_at }) => {
+      const sv = { ...fresh(), ...x, invoices: x.invoices || [], lines: x.lines || [] };
+      const tt = lib.pvTotals(sv);
+      const inv = sv.invoices.filter((i) => i.no || i.date || Number(i.total));
+      return [pv_no, sv.date || '', sv.type || '', sv.vendor || '', sv.note || '',
+        join(inv.map((i) => i.no)), join(inv.map((i) => dd(i.date))), tt.inv || '',
+        join([...new Set(tt.lines.map((l) => l.gl))]), tt.lines.length > 1 ? tt.lines.map((l) => `${l.gl || '—'}: ${money(Number(l.amount) || 0)}`).join('; ') : '',
+        sv.currency || 'MVR', tt.rate, tt.doc, tt.mvr, lib.amountWords(tt.mvr), sv.commentsSame ? sv.note || '' : sv.comments || '', sv.account || '',
+        saved_by, saved_at ? new Date(saved_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : ''];
+    });
+    downloadExcel(`ihc-payment-vouchers-${year}.xlsx`, H, rows, { title: `Payment vouchers ${year}`, period: `${docs.length} vouchers, in PV number order`,
+      totals: ['Amount (MVR)'], text: ['PV No', 'GL Code', 'Account No.', 'Invoice No.'] });
   };
   const busyForm = () => v.savedNo !== v.pvNo && (v.vendor.trim() || v.lines.some((l) => Number(l.amount)));
   const openSaved = async (no) => {

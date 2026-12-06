@@ -214,7 +214,7 @@ function guessKind(header, values) {
 export async function downloadXLSX(filename, headers, rows, opts = {}) {
   await logoReady;
   const ncol = headers.length;
-  const kinds = headers.map((h, i) => guessKind(h, rows.map((r) => r[i])));
+  const kinds = headers.map((h, i) => (opts.text?.includes(h) ? 'text' : guessKind(h, rows.map((r) => r[i]))));
   const lastCol = colName(ncol - 1);
   const HEAD_ROW = 4;
   const first = HEAD_ROW + 1;
