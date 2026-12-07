@@ -1269,6 +1269,8 @@ async function publicHolidays() {
   if (!r) return DEFAULT_HOLIDAYS;
   try { const v = JSON.parse(r.value); return Array.isArray(v) ? v : DEFAULT_HOLIDAYS; } catch { return DEFAULT_HOLIDAYS; }
 }
+// date -> holiday name, for leave that is not deducted on public holidays
+const holidayMap = async () => new Map((await publicHolidays()).map((h) => [h.date, h.name || 'Public holiday']));
 route('GET', '/holidays', async ({ user }) => {
   need(user, 'viewer');
   return { holidays: (await publicHolidays()).sort((a, b) => a.date.localeCompare(b.date)) };
@@ -1419,6 +1421,7 @@ route('PUT', '/roster/:section/config', async ({ user, params, body }) => {
 // Leave balance. Every year a person gets the entitlement below, counted from
 // their joining anniversary. Leave is taken from the duty rosters (AL, SL, SL*, FRL):
 // each day entered there is deducted. Days beyond the entitlement are no pay.
+// Annual leave (AL) on a Friday, Saturday or public holiday stays on the roster as AL but is not deducted.
 // ---------------------------------------------------------------------------
 const LEAVE_BALANCE_DEFAULTS = [
   { code: 'AL', name: 'Annual Leave', days: 30 },
@@ -1462,7 +1465,8 @@ async function leaveAdjustments(staffList) {
 }
 // Balance for one person's leave year. If a manual adjustment exists for that year, its "used" figure
 // is the starting point and only roster leave after its date is added.
-function leaveFor(staff, date, types, entries, adjs) {
+const AL_FREE_DOW = { 5: 'Friday', 6: 'Saturday' };
+function leaveFor(staff, date, types, entries, adjs, holidays = new Map()) {
   const yr = leaveYear(staff.joined_date, date);
   const adj = Object.fromEntries((adjs || []).filter((a) => a.year_start === yr.start).map((a) => [a.code, a]));
   const rows = (entries || []).filter((r) => r.date >= yr.start && r.date <= yr.end);
@@ -1472,6 +1476,10 @@ function leaveFor(staff, date, types, entries, adjs) {
     const code = leaveCode(r.value);
     const t = types.find((x) => x.code === code);
     if (!t || (adj[code] && r.date <= adj[code].as_of)) continue;
+    if (code === 'AL') {
+      const free = holidays.get(r.date) || AL_FREE_DOW[new Date(r.date + 'T00:00:00Z').getUTCDay()];
+      if (free) { days.push({ date: r.date, code, value: r.value, count: null, not_counted: free }); continue; }
+    }
     used[code] += 1;
     days.push({ date: r.date, code, value: r.value, count: used[code], no_pay: used[code] > t.days });
   }
@@ -1486,7 +1494,8 @@ route('GET', '/leave-balance', async ({ user, url }) => {
                          order by case section when 'hca' then 1 when 'nurses' then 2 when 'doctors' then 3 else 4 end, sort_order, name`);
   const entries = staff.length ? await leaveRows(staff, addDaysISO(date, -367), addDaysISO(date, 367)) : {};
   const adjs = staff.length ? await leaveAdjustments(staff) : {};
-  const out = staff.map((s) => { const r = leaveFor(s, date, types, entries[s.id], adjs[s.id]); return { ...s, roster: sectionName(s.section), year: r.year, balance: r.balance }; });
+  const hols = await holidayMap();
+  const out = staff.map((s) => { const r = leaveFor(s, date, types, entries[s.id], adjs[s.id], hols); return { ...s, roster: sectionName(s.section), year: r.year, balance: r.balance }; });
   return { date, types, staff: out, can_edit: can(user, 'leave_edit') };
 });
 route('GET', '/leave-balance/:id', async ({ user, params, url }) => {
@@ -1496,7 +1505,7 @@ route('GET', '/leave-balance/:id', async ({ user, params, url }) => {
   const types = await leaveEntitlements();
   const entries = await leaveRows([s], addDaysISO(date, -367), addDaysISO(date, 367));
   const adjs = await leaveAdjustments([s]);
-  return { ...s, roster: sectionName(s.section), other: s.section === 'other', types, ...leaveFor(s, date, types, entries[s.id], adjs[s.id]) };
+  return { ...s, roster: sectionName(s.section), other: s.section === 'other', types, ...leaveFor(s, date, types, entries[s.id], adjs[s.id], await holidayMap()) };
 });
 // Manual adjustment: body { date, as_of, left: { AL: 12, ... }, note }. A blank figure removes that type's adjustment.
 route('PUT', '/leave-balance/:id/adjust', async ({ user, params, body }) => {
