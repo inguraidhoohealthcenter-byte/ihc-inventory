@@ -56,7 +56,7 @@ function styleBook() {
       if (seen.has(key)) return seen.get(key);
       const font = `<font>${o.b ? '<b/>' : ''}${o.i ? '<i/>' : ''}${o.u ? '<u/>' : ''}<sz val="${o.sz || 10}"/><color rgb="FF${o.color || COLORS.text}"/><name val="${o.font || 'Calibri'}"/><family val="${o.font ? 1 : 2}"/></font>`;
       const fill = o.fill ? `<fill><patternFill patternType="solid"><fgColor rgb="FF${o.fill}"/><bgColor indexed="64"/></patternFill></fill>` : fills[0];
-      const line = (side) => (o.border === 'all' || o.border === side ? `<${side} style="${o.thick && o.border === 'all' ? 'medium' : 'thin'}"><color rgb="FF${COLORS.border}"/></${side}>` : `<${side}/>`);
+      const line = (side) => (o.border === 'all' || o.border === side ? `<${side} style="${(o.thick && o.border === 'all') || (o.topThick && side === 'top') ? 'medium' : 'thin'}"><color rgb="FF${COLORS.border}"/></${side}>` : `<${side}/>`);
       const border = o.border ? `<border>${line('left')}${line('right')}${line('top')}${line('bottom')}<diagonal/></border>` : borders[0];
       const f = idx(fonts, font), fi = idx(fills, fill), bo = idx(borders, border);
       xfs.push(`<xf numFmtId="49" fontId="${f}" fillId="${fi}" borderId="${bo}" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="${o.h || 'center'}" vertical="${o.v || 'center'}"${o.wrap ? ' wrapText="1"' : ''}${o.h === 'left' && o.border ? ' indent="1"' : ''}/></xf>`);
@@ -105,9 +105,11 @@ export async function downloadRosterXlsx(model, filename, sheetName = 'Roster') 
 
   // Table
   const TOP = 5;
+  // a clear line between designation groups (and before each extra row label)
+  const groupRows = new Set(model.cells.filter((c) => (c.k === 'des' || c.k === 'xl') && c.r > 2).map((c) => c.r));
   for (const cell of model.cells) {
     const k = cell.k;
-    const s = st.get({
+    const s = st.get({ topThick: groupRows.has(cell.r) || undefined,
       b: BOLD.has(k), sz: k === 'xl' ? 9 : 10,
       color: COLORS[TEXT[k] || 'text'], fill: FILL[k] ? COLORS[FILL[k]] : null, border: 'all',
       h: k === 'name' ? 'left' : 'center', wrap: k === 'des' || k === 'xl' || k === 'h' || k === 'cl',
@@ -282,7 +284,7 @@ export async function downloadRosterPdf(model, filename) {
     const pad = 4;
     if (c.k === 'des' || c.k === 'xl' || c.k === 'cl' || (c.k === 'h' && c.rs > 1)) {
       let lines = wrap(c.text, font, size, w - 2 * pad);
-      while (lines.length * size * 1.2 > h - 2 && size > 5) { size -= 0.5; lines = wrap(c.text, font, size, w - 2 * pad); }
+      while (lines.length * size * 1.2 > h - 5 && size > 5) { size -= 0.5; lines = wrap(c.text, font, size, w - 2 * pad); }
       const lh = size * 1.2;
       const start = y0 + h / 2 - (lines.length * lh) / 2 + size * 0.85;
       lines.forEach((l, i) => center(l, x + w / 2, start + i * lh, font, size, color));
@@ -293,6 +295,9 @@ export async function downloadRosterPdf(model, filename) {
       else center(c.text, x + w / 2, base, font, size, color);
     }
   }
+  // a clear line between designation groups (and before each extra row label)
+  stroke('222222');
+  for (const row of new Set(model.cells.filter((c) => (c.k === 'des' || c.k === 'xl') && c.r > 2).map((c) => c.r))) line(M, ry[row], M + UW, ry[row], 1.3);
   // thicker outline
   const tableBottom = ry[model.nrows];
   stroke('333333'); ops.push('1.2 w'); rect(M, top, UW, tableBottom - top, 'S');

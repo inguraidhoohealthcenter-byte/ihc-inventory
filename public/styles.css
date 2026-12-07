@@ -457,6 +457,9 @@ table.roster thead th { background: #a9d18e; color: #111; font-weight: 600; }
 table.roster thead th.r-des, table.roster thead th.r-name { font-weight: 700; }
 table.roster th.r-fri-h { color: #c0392b; }
 table.roster td.r-des { font-weight: 500; background: #fff; width: 130px; }
+/* a clear line between designation groups, and room around the designation */
+table.roster tr.r-gstart > td { border-top: 2.5px solid #222; }
+table.roster td.r-des { padding: 6px 6px; line-height: 1.25; }
 table.roster td.r-name { text-align: left; white-space: nowrap; width: 190px; position: relative; padding-right: 26px; }
 table.roster td.r-off { background: #f8cbad; }
 table.roster td.r-leave { background: #fff2cc; font-weight: 700; }
