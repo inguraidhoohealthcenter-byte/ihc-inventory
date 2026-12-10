@@ -2166,8 +2166,14 @@ const ROSTER_RULES = {
     // Evening staff on call 00:00 – 08:00
     { match: /administration/i, offs: 1, minM: 2, minE: 2, noMAfterE: true,
       releases: [{ shift: 'M', by: 'E' }, { shift: 'E', by: 'M' }], oncall: 'E' },
-    // Medical Officers: the Evening doctor is on call 00:00 – 08:00 (their shifts are entered by hand)
-    { match: /medical officer/i, oncall: 'E' },
+    // Medical Officers: shifts follow last week (swapped between the doctors); the Evening doctor is on call 00:00 – 08:00
+    { match: /medical officer/i, oncall: 'E', followLastWeek: true },
+    // Lab Technologist (and anyone else on this roster): shifts follow last week
+    { match: /./, followLastWeek: true },
+  ],
+  // Nurses: each group's shifts follow last week, swapped between the nurses of that group
+  nurses: [
+    { match: /./, followLastWeek: true },
   ],
 };
 const ruleFor = (section, designation) => (ROSTER_RULES[section] || []).find((r) => r.match.test(designation || '')) || null;
