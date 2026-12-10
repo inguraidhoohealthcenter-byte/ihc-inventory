@@ -2127,7 +2127,7 @@ const ROSTER_RULES = {
     // Health Care Attendants: 2 days off a week, the same for everyone (one of them the day before their nights);
     // 3 nights in a row each, taking turns in the night order; no Morning after Evening; never more than 6 days
     // in a row without a day off; Night and Morning breaks released by Evening staff, Evening break by Morning staff
-    { match: /attendant/i, offs: 2, equalOffs: true, nights: 3, restAfterNight: false, minM: 1, minE: 1, noMAfterE: true, maxRun: 6,
+    { match: /attendant/i, offs: 2, equalOffs: true, splitOffs: true, workBetweenOffs: 5, nights: 3, restAfterNight: false, minM: 1, minE: 1, noMAfterE: true, maxRun: 6,
       releases: [{ shift: 'N', by: 'E' }, { shift: 'M', by: 'E' }, { shift: 'E', by: 'M' }] },
     // Drivers: the Morning staff is on call 00:00 – 08:00 (their shifts are entered by hand)
     { match: /driver/i, oncall: 'M' },
@@ -2228,6 +2228,7 @@ function ruleFillGroup(d, g, ps, rule, fills, gaps, weekNo) {
 
   // 1. Nights in pairs, following the night order; a day off before the first night and after the second
   // 1. Nights: L nights in a row each, following the night order, carrying on from last week; a day off before them
+  let nextPreOff = null; // { id, idx } the day off before nights that start early next week (idx 7 = next Sunday)
   if (rule.nights) {
     const L = rule.nights;
     const order = nightOrderOf(d, ps);
@@ -2277,6 +2278,8 @@ function ruleFillGroup(d, g, ps, rule, fills, gaps, weekNo) {
     }
     // Next week's nights start on Sunday: that person's day off before them is this Saturday
     if (left === 0 && cur && empty(cur, 6)) put(cur, 6, 'OFF');
+    // Nights that start later next week: remember that person's day off before them, so this week does not end with a day off next to it
+    if (left > 0 && cur) { const nx = nextOf(cur); if (nx !== cur) nextPreOff = { id: nx.id, idx: 7 + left - 1 }; }
   }
   // Nobody works Morning or Evening after a Night: that day is off (unless this group works the day after nights)
   if (rule.restAfterNight !== false) for (const p of ps) for (let i = 0; i < 7; i++) if (base(at(p, i - 1)) === 'N' && base(at(p, i)) !== 'N') put(p, i, 'OFF');
@@ -2298,7 +2301,73 @@ function ruleFillGroup(d, g, ps, rule, fills, gaps, weekNo) {
     }
     return worst;
   };
-  for (let round = 0; round < (rule.offs || 0); round++) {
+  if (rule.workBetweenOffs) {
+    // Days off are placed to keep every day staffed, never two days off together, never more than maxRun days in a row,
+    // and about `workBetweenOffs` work days between days off (counting last week; the day off before nights is fixed).
+    // Start from an even spread, then keep moving single days off while the roster gets better.
+    const T = rule.workBetweenOffs;
+    const rows = new Map(ps.map((p) => [p.id, plan.get(p.id)]));
+    const isOffV = (v) => base(v) === 'OFF';
+    const mine = new Map(ps.map((p) => [p.id, []])); // days off placed here (movable)
+    for (const p of ps) {
+      let k = offTarget(p) - offs(p);
+      const open = [0, 1, 2, 3, 4, 5, 6].filter((i) => empty(p, i));
+      for (let n = 0; n < k && open.length; n++) {
+        const want = Math.round(((n + 1) * 7) / (k + 1)) - 1;
+        const ok = open.filter((i) => !isOffV(at(p, i - 1)) && !isOffV(at(p, i + 1)));
+        const list = ok.length ? ok : open;
+        const i = list.reduce((x, y) => (Math.abs(y - want) < Math.abs(x - want) ? y : x));
+        rows.get(p.id)[i] = 'OFF'; mine.get(p.id).push(i); open.splice(open.indexOf(i), 1);
+      }
+    }
+    const costOf = () => {
+      let c = 0;
+      for (let i = 0; i < 7; i++) {
+        const working = ps.filter((p) => { const v = at(p, i); return !v || isWork(v); }).length;
+        if (working < need) c += 1000 * (need - working);
+        const offsToday = ps.filter((p) => isOffV(at(p, i))).length;
+        c += offsToday * offsToday * 3; // spread days off over the week
+      }
+      for (const p of ps) {
+        const pre = nextPreOff?.id === p.id ? nextPreOff.idx : null;
+        let r = 0, started = false;
+        for (let i = -7; i <= 6; i++) {
+          const v = at(p, i);
+          const work = i >= 0 ? (!v || isWork(v)) : isWork(v);
+          if (work) { r++; continue; }
+          if (i >= 0) {
+            if (isOffV(v) && isOffV(at(p, i - 1))) c += 600; // two days off together
+            if (r && (started || i > 0)) c += (r - T) * (r - T) * 10;
+            if (rule.maxRun && r > rule.maxRun) c += 500 * (r - rule.maxRun);
+          }
+          if (i >= 0) started = true;
+          r = 0;
+        }
+        // the run that carries into next week
+        if (pre !== null) { const total = r + (pre - 7); c += (total - T) * (total - T) * 10; if (pre === 7 && isOffV(at(p, 6))) c += 600; if (rule.maxRun && total > rule.maxRun) c += 500 * (total - rule.maxRun); }
+        else { if (r > T) c += (r - T) * (r - T) * 10; if (rule.maxRun && r > rule.maxRun) c += 500 * (r - rule.maxRun); }
+      }
+      return c;
+    };
+    let best = costOf();
+    for (let pass = 0; pass < 40; pass++) {
+      let better = false;
+      for (const p of ps) {
+        const row = rows.get(p.id), mineP = mine.get(p.id);
+        for (let k = 0; k < mineP.length; k++) {
+          for (let j = 0; j < 7; j++) {
+            const from = mineP[k];
+            if (j === from || row[j]) continue;
+            row[from] = ''; row[j] = 'OFF';
+            const c = costOf();
+            if (c < best) { best = c; mineP[k] = j; better = true; } else { row[j] = ''; row[from] = 'OFF'; }
+          }
+        }
+      }
+      if (!better) break;
+    }
+  }
+  for (let round = 0; round < (rule.workBetweenOffs ? 0 : rule.offs || 0); round++) {
     for (const p of people) {
       if (offs(p) >= offTarget(p)) continue;
       let best = -1, bestScore = -Infinity;
@@ -2307,8 +2376,18 @@ function ruleFillGroup(d, g, ps, rule, fills, gaps, weekNo) {
         // keep within the most days in a row (e.g. 6): a day off that leaves a longer run counts for much less
         if (rule.maxRun && longestRun(p, i) > rule.maxRun) { const sc = -5000 - longestRun(p, i); if (sc > bestScore) { best = i; bestScore = sc; } continue; }
         if (empty(p, i + 1) === false && base(at(p, i + 1)) === 'N') continue; // keeps the night start as planned
-        let score = avail(i) * 10 - (avail(i) - 1 < need ? 1000 : 0);
-        if (base(at(p, i - 1)) === 'OFF' || base(at(p, i + 1)) === 'OFF') score += 3; // two days off together where possible
+        let score = avail(i) * (rule.workBetweenOffs ? 2 : 10) - (avail(i) - 1 < need ? 1000 : 0);
+        const nextToOff = base(at(p, i - 1)) === 'OFF' || base(at(p, i + 1)) === 'OFF' || (nextPreOff?.id === p.id && nextPreOff.idx === i + 1);
+        // splitOffs: never two days off in a row — the second day off comes after some duty days
+        if (rule.splitOffs) { if (nextToOff) score -= 600; }
+        // workBetweenOffs: the other day off comes after about this many work days (counting last week)
+        if (rule.workBetweenOffs) {
+          let before = 0; for (let j = i - 1; j >= -7; j--) { const v = at(p, j); if (j >= 0 ? (!v || isWork(v)) : isWork(v)) before++; else break; }
+          let after = 0; for (let j = i + 1; j < 7; j++) { const v = at(p, j); if (!v || isWork(v)) after++; else break; }
+          const reachesNext = i + after + 1 < 7; // a day off already planned later this week
+          score -= Math.abs(before - rule.workBetweenOffs) * 25 + (reachesNext && after < 3 ? (3 - after) * 25 : 0);
+        }
+        else if (nextToOff) score += 3; // two days off together where possible
         score -= ((i + rot(p) * 3) % 7) * 0.1; // rotate which days people get off, week to week
         if (score > bestScore) { best = i; bestScore = score; }
       }
@@ -2414,6 +2493,7 @@ function rosterRulesText(section, d) {
     const t = [];
     if (r.offs) t.push(`${r.offs} day${r.offs === 1 ? '' : 's'} off each per week`);
     if (r.offs && r.equalOffs) t.push('the same number of days off for everyone');
+    if (r.splitOffs) t.push(`never 2 days off in a row${r.workBetweenOffs ? ` — one day off right before the nights, the other after about ${r.workBetweenOffs} work days` : ''}`);
     if (r.maxRun) t.push(`never more than ${r.maxRun} days in a row without a day off (counting last week)`);
     if (r.nights) t.push(`${r.nights} nights in a row each, taking turns (${String(d.config.night_order || DEFAULT_NIGHT_ORDER)}), with a day off the day before the nights (the Saturday before when nights start on a Sunday)${r.restAfterNight === false ? ' and no day off after them' : ''}`);
     if (r.offs > 1 && !r.equalOffs) t.push('foreign workers 1 day off a week');
