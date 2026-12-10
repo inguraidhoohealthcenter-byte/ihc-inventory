@@ -2123,8 +2123,13 @@ function genericFillGroup(d, g, ps, fills, gaps, notes, weekNo) {
 const ROSTER_RULES_ENABLED = true;
 const DEFAULT_NIGHT_ORDER = 'Jazuly, Nazfa, Shahudha, Mariyam, Zidna, Amaal';
 const ROSTER_RULES = {
-  // Drivers: the Morning staff is on call 00:00 – 08:00 (their shifts are entered by hand)
   hca: [
+    // Health Care Attendants: 2 days off a week, the same for everyone (one of them the day before their nights);
+    // 3 nights in a row each, taking turns in the night order; no Morning after Evening; never more than 6 days
+    // in a row without a day off; Night and Morning breaks released by Evening staff, Evening break by Morning staff
+    { match: /attendant/i, offs: 2, equalOffs: true, nights: 3, restAfterNight: false, minM: 1, minE: 1, noMAfterE: true, maxRun: 6,
+      releases: [{ shift: 'N', by: 'E' }, { shift: 'M', by: 'E' }, { shift: 'E', by: 'M' }] },
+    // Drivers: the Morning staff is on call 00:00 – 08:00 (their shifts are entered by hand)
     { match: /driver/i, oncall: 'M' },
   ],
   doctors: [
@@ -2222,39 +2227,44 @@ function ruleFillGroup(d, g, ps, rule, fills, gaps, weekNo) {
   const rot = (p) => (ps.indexOf(p) + weekNo) % ps.length;
 
   // 1. Nights in pairs, following the night order; a day off before the first night and after the second
-  if (rule.nights === 'pairs') {
+  // 1. Nights: L nights in a row each, following the night order, carrying on from last week; a day off before them
+  if (rule.nights) {
+    const L = rule.nights;
     const order = nightOrderOf(d, ps);
     let cur = null, left = 0;
-    // carry on from last week: who did the last night, and was it their first or second?
+    // carry on from last week: who did the last night, and how many of their nights were left?
     for (let i = 6; i >= 0; i--) {
       const x = order.find((p) => base(prevV(p, i)) === 'N');
       if (!x) continue;
-      const run = i > 0 && base(prevV(x, i - 1)) === 'N' ? 2 : 1;
-      if (i === 6 && run === 1) { cur = x; left = 1; } else cur = order[(order.indexOf(x) + 1) % order.length];
+      let run = 1; while (i - run >= 0 && base(prevV(x, i - run)) === 'N') run++;
+      if (i === 6 && run < L) { cur = x; left = L - run; } else cur = order[(order.indexOf(x) + 1) % order.length];
       break;
     }
     if (!cur) { cur = order[weekNo % order.length]; left = 0; }
-    let started = left > 0; // a pair carried over from last week has already started
+    let started = left > 0; // nights carried over from last week have already started
+    const nextOf = (p) => order[(order.indexOf(p) + 1) % order.length];
     for (let i = 0; i < 7; i++) {
       const already = order.find((p) => base(at(p, i)) === 'N');
       if (already) { // a night entered by hand counts as this person's turn
-        if (already !== cur) { cur = already; left = base(at(already, i - 1)) === 'N' ? 0 : 1; } else left = Math.max(0, left - 1);
+        if (already !== cur || !started) { let run = 1; while (base(at(already, i - run)) === 'N') run++; cur = already; left = Math.max(0, L - run); }
+        else left = Math.max(0, left - 1);
         started = true;
-        if (left === 0) { if (rule.restAfterNight !== false) put(cur, i + 1, 'OFF'); cur = order[(order.indexOf(cur) + 1) % order.length]; started = false; }
+        if (left === 0) { if (rule.restAfterNight !== false) put(cur, i + 1, 'OFF'); cur = nextOf(cur); started = false; }
         continue;
       }
       if (left === 0 || !cur || !empty(cur, i)) {
-        // next person in the order who is free for a pair (skip anyone on leave or already given that day)
+        // next person in the order who is free for their nights (skip anyone on leave or already given that day)
         let pick = null;
         for (const strict of [true, false]) {
           for (let k = 0; k < order.length && !pick; k++) {
             const p = order[(order.indexOf(cur || order[0]) + k) % order.length];
-            if (empty(p, i) && (!strict || (free(p, i - 1) && (i === 6 || empty(p, i + 1)))) && !['E', 'N'].includes(base(at(p, i - 1)))) pick = p;
+            const runFree = Array.from({ length: Math.min(L, 7 - i) }, (_, j) => empty(p, i + j)).every(Boolean);
+            if (empty(p, i) && (!strict || (free(p, i - 1) && runFree)) && !['E', 'N'].includes(base(at(p, i - 1)))) pick = p;
           }
           if (pick) break;
         }
         if (!pick) { gaps.push(`${g}: ${DOW[dayIndex(days[i])]} ${fmtDate(days[i])} has nobody free for the Night shift`); continue; }
-        cur = pick; left = 2; started = false;
+        cur = pick; left = L; started = false;
       }
       if (!started) {
         // the day off before the nights; for a Sunday start it was last Saturday
@@ -2263,7 +2273,7 @@ function ruleFillGroup(d, g, ps, rule, fills, gaps, weekNo) {
         put(cur, i - 1, 'OFF');
       }
       put(cur, i, 'N'); left--; started = true;
-      if (left === 0) { if (rule.restAfterNight !== false) put(cur, i + 1, 'OFF'); cur = order[(order.indexOf(cur) + 1) % order.length]; started = false; }
+      if (left === 0) { if (rule.restAfterNight !== false) put(cur, i + 1, 'OFF'); cur = nextOf(cur); started = false; }
     }
     // Next week's nights start on Sunday: that person's day off before them is this Saturday
     if (left === 0 && cur && empty(cur, 6)) put(cur, 6, 'OFF');
@@ -2276,13 +2286,26 @@ function ruleFillGroup(d, g, ps, rule, fills, gaps, weekNo) {
   const avail = (i) => ps.filter((p) => empty(p, i) || isWorkShift(at(p, i))).length;
   const offs = (p) => plan.get(p.id).filter((v) => base(v) === 'OFF').length;
   const people = [...ps].sort((a, b) => rot(a) - rot(b));
-  const offTarget = (p) => (p.foreign_worker ? Math.min(1, rule.offs || 1) : rule.offs || 0);
+  const offTarget = (p) => (p.foreign_worker && !rule.equalOffs ? Math.min(1, rule.offs || 1) : rule.offs || 0);
+  // Working days in a row: leave and days off end a run; last week counts too
+  const isWork = (v) => isWorkShift(v) || (!!v && !isLeave(v) && base(v) !== 'OFF');
+  const longestRun = (p, extraOff = -1) => {
+    let run = 0, worst = 0;
+    for (let i = -7; i < 7; i++) {
+      const v = i === extraOff ? 'OFF' : at(p, i);
+      // an empty box this week will be a shift unless it becomes a day off
+      if (i >= 0 ? (!v || isWork(v)) : isWork(v)) { run++; worst = Math.max(worst, run); } else run = 0;
+    }
+    return worst;
+  };
   for (let round = 0; round < (rule.offs || 0); round++) {
     for (const p of people) {
       if (offs(p) >= offTarget(p)) continue;
       let best = -1, bestScore = -Infinity;
       for (let i = 0; i < 7; i++) {
         if (!empty(p, i)) continue;
+        // keep within the most days in a row (e.g. 6): a day off that leaves a longer run counts for much less
+        if (rule.maxRun && longestRun(p, i) > rule.maxRun) { const sc = -5000 - longestRun(p, i); if (sc > bestScore) { best = i; bestScore = sc; } continue; }
         if (empty(p, i + 1) === false && base(at(p, i + 1)) === 'N') continue; // keeps the night start as planned
         let score = avail(i) * 10 - (avail(i) - 1 < need ? 1000 : 0);
         if (base(at(p, i - 1)) === 'OFF' || base(at(p, i + 1)) === 'OFF') score += 3; // two days off together where possible
@@ -2292,6 +2315,8 @@ function ruleFillGroup(d, g, ps, rule, fills, gaps, weekNo) {
       if (best >= 0) put(p, best, 'OFF');
     }
   }
+
+  if (rule.maxRun) for (const p of ps) if (longestRun(p) > rule.maxRun) gaps.push(`${g}: ${p.name} would work more than ${rule.maxRun} days in a row — please give a day off`);
 
   // 3. Morning and Evening for everyone else, never Morning right after Evening
   const eCount = new Map(ps.map((p) => [p.id, pdays.filter((_, i) => base(prevV(p, i)) === 'E').length]));
@@ -2388,8 +2413,10 @@ function rosterRulesText(section, d) {
     if (!r) continue;
     const t = [];
     if (r.offs) t.push(`${r.offs} day${r.offs === 1 ? '' : 's'} off each per week`);
-    if (r.nights === 'pairs') t.push(`2 nights in a row each, taking turns (${String(d.config.night_order || DEFAULT_NIGHT_ORDER)}), with a day off the day before the nights (the Saturday before when nights start on a Sunday)${r.restAfterNight === false ? ' and no day off after them' : ''}`);
-    if (r.offs > 1) t.push('foreign workers 1 day off a week');
+    if (r.offs && r.equalOffs) t.push('the same number of days off for everyone');
+    if (r.maxRun) t.push(`never more than ${r.maxRun} days in a row without a day off (counting last week)`);
+    if (r.nights) t.push(`${r.nights} nights in a row each, taking turns (${String(d.config.night_order || DEFAULT_NIGHT_ORDER)}), with a day off the day before the nights (the Saturday before when nights start on a Sunday)${r.restAfterNight === false ? ' and no day off after them' : ''}`);
+    if (r.offs > 1 && !r.equalOffs) t.push('foreign workers 1 day off a week');
     if (r.minM && r.minM > 1) t.push(`at least ${r.minM} on Morning and ${r.minE} on Evening every day`);
     if (r.noMAfterE) t.push('no Morning after Evening');
     if (r.releases) t.push(r.releases.map((x) => `${SHIFT_NAME[x.shift]} break released by ${SHIFT_NAME[x.by]} staff`).join(', ') + ' (never someone on leave or off)');
@@ -2435,7 +2462,7 @@ PAGES.roster = async (view, { id, query }) => {
       <button class="btn small" id="copyPrev">${icon('copy')} Copy last week</button>
       <button class="btn small danger" id="clearWk">${icon('eraser')} Clear week</button>
       <button class="btn small" id="staffBtn">${icon('users')} Staff list</button>
-      ${ROSTER_RULES_ENABLED && (ROSTER_RULES[section] || []).some((r) => r.nights === 'pairs') ? html`<button class="btn small" id="nightBtn">${icon('moon-star')} Night order</button>` : ''}
+      ${ROSTER_RULES_ENABLED && (ROSTER_RULES[section] || []).some((r) => r.nights) ? html`<button class="btn small" id="nightBtn">${icon('moon-star')} Night order</button>` : ''}
       <button class="btn small" id="cfgBtn">${icon('settings')} Roster settings</button>
     </div>` : ''}</div>
     <div id="ruleBox" class="no-print"></div>
@@ -2874,7 +2901,7 @@ function rosterStaffModal(section, d) {
 
 // Night duty sequence for the attendants: move people up / down; saved with the roster settings
 function nightOrderModal(section, d) {
-  const rule = (ROSTER_RULES[section] || []).find((r) => r.nights === 'pairs');
+  const rule = (ROSTER_RULES[section] || []).find((r) => r.nights);
   const ps = d.staff.filter((s) => s.active && rule.match.test(s.designation));
   const short = new Map(namesOf(ps).map((n, i) => [ps[i].id, n]));
   const isDefault = !d.config.night_order || d.config.night_order === DEFAULT_NIGHT_ORDER;
@@ -2882,7 +2909,7 @@ function nightOrderModal(section, d) {
   const listHtml = () => html`${order.map((p, i) => html`<li data-id="${p.id}"><span class="no-num">${i + 1}</span><span class="no-name">${p.name}</span>
       <button type="button" class="btn small" data-up ${i === 0 ? raw('disabled') : ''} aria-label="Move ${p.name} up">↑</button>
       <button type="button" class="btn small" data-down ${i === order.length - 1 ? raw('disabled') : ''} aria-label="Move ${p.name} down">↓</button></li>`)}`.s;
-  const m = modal('Night duty order — attendants', html`<p class="small muted">Auto-fill gives each person 2 nights in a row, in this order, with a day off before. It carries on from where last week stopped.</p>
+  const m = modal('Night duty order — attendants', html`<p class="small muted">Auto-fill gives each person 3 nights in a row, in this order, with a day off before. It carries on from where last week stopped.</p>
     <ol class="night-order" id="noList"></ol>
     <p class="small muted" id="noState">${isDefault ? 'Using the default order.' : 'Using a changed order.'} Default: ${DEFAULT_NIGHT_ORDER}.</p>`,
     { foot: html`<button class="btn" data-a="def" style="margin-right:auto">Reset to default</button><button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save order</button>` });
