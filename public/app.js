@@ -2013,9 +2013,10 @@ function rosterRuleIssues(d) {
   for (const s of d.staff) {
     const k = 's' + s.id;
     const rule = ruleFor(d.section, s.designation);
+    if (!rule) continue; // groups without rules are made by hand
     for (const day of d.days) {
       const v = d.cells[k]?.[day] || '';
-      if (rule?.restAfterNight !== false && breaksNightRule(dayBefore(d, k, day), v)) out.set(`${k}|${day}`, `${s.name}: ${SHIFT_WORD[shiftBase(v)]} on ${fmtDate(day)} straight after a Night shift`);
+      if (rule.nights && rule.restAfterNight !== false && breaksNightRule(dayBefore(d, k, day), v)) out.set(`${k}|${day}`, `${s.name}: ${SHIFT_WORD[shiftBase(v)]} on ${fmtDate(day)} straight after a Night shift`);
       else if (shiftBase(v) === 'M' && shiftBase(dayBefore(d, k, day)) === 'E' && rule?.noMAfterE) out.set(`${k}|${day}`, `${s.name}: Morning on ${fmtDate(day)} straight after an Evening shift`);
     }
   }
@@ -2117,19 +2118,22 @@ function genericFillGroup(d, g, ps, fills, gaps, notes, weekNo) {
 //   noMAfterE: nobody works Morning the day after an Evening
 //   releases: break release rows — who releases whose break, e.g. { shift: 'N', by: 'E' } = an Evening staff releases the Night break
 //   oncall: the 00:00 – 08:00 on-call row under the group is the person on this shift that day
-// Roster rules are switched off: the rosters are made by hand (no Auto-fill, no rule warnings).
-// Set to true to bring back Auto-fill, Night order and the rule checks below.
-const ROSTER_RULES_ENABLED = false;
+// Auto-fill and the rule checks apply ONLY to the groups listed below. Every other group (Attendants, Nurses,
+// and anyone not listed) is made by hand: Auto-fill leaves their boxes alone and shows no rule warnings for them.
+const ROSTER_RULES_ENABLED = true;
 const DEFAULT_NIGHT_ORDER = 'Jazuly, Nazfa, Shahudha, Mariyam, Zidna, Amaal';
 const ROSTER_RULES = {
+  // Drivers: the Morning staff is on call 00:00 – 08:00 (their shifts are entered by hand)
   hca: [
-    { match: /attendant/i, offs: 2, nights: 'pairs', restAfterNight: false, minM: 1, minE: 1, noMAfterE: true,
-      releases: [{ shift: 'N', by: 'E' }, { shift: 'E', by: 'M' }, { shift: 'M', by: 'E' }] },
     { match: /driver/i, oncall: 'M' },
   ],
   doctors: [
+    // S. Health Care Administration Officer / Assistant: 1 day off a week; at least 2 on Morning and 2 on Evening;
+    // no Morning after Evening; Morning break released by Evening staff, Evening break by Morning staff;
+    // Evening staff on call 00:00 – 08:00
     { match: /administration/i, offs: 1, minM: 2, minE: 2, noMAfterE: true,
-      releases: [{ shift: 'E', by: 'M' }, { shift: 'M', by: 'E' }], oncall: 'E' },
+      releases: [{ shift: 'M', by: 'E' }, { shift: 'E', by: 'M' }], oncall: 'E' },
+    // Medical Officers: the Evening doctor is on call 00:00 – 08:00 (their shifts are entered by hand)
     { match: /medical officer/i, oncall: 'E' },
   ],
 };
@@ -2157,6 +2161,20 @@ function nightOrderOf(d, ps) {
   return [...out, ...ps.filter((p) => !out.includes(p))];
 }
 
+// Which break each release row is for: the shift written in its boxes this week or last week ("Name - M"),
+// otherwise the order of the rule
+const relShift = (v) => { const m = /\s-\s*([A-Z])\*?\s*$/i.exec(String(v || '')); return m ? m[1].toUpperCase() : null; };
+function releasePlan(d, rows, rule) {
+  const out = rows.map(() => null), taken = new Set();
+  rows.forEach((r, j) => {
+    const seen = [...d.days.map((day) => d.cells[r.key]?.[day]), ...(d.prev_days || []).map((day) => d.prev_cells?.[r.key]?.[day])].map(relShift).filter(Boolean);
+    const top = seen.sort((a, b) => seen.filter((x) => x === b).length - seen.filter((x) => x === a).length)[0];
+    const rel = rule.releases.find((x) => x.shift === top && !taken.has(x));
+    if (rel) { out[j] = rel; taken.add(rel); }
+  });
+  rows.forEach((r, j) => { if (!out[j]) { const rel = rule.releases.find((x) => !taken.has(x)); if (rel) { out[j] = rel; taken.add(rel); } } });
+  return out;
+}
 // Who is named in a break release / on-call box ("Zidna - N" or "Zidna"), checked against the shifts that day
 function ruleExtraChecks(d, val = (k, day) => d.cells[k]?.[day] || '') {
   const out = [];
@@ -2168,7 +2186,7 @@ function ruleExtraChecks(d, val = (k, day) => d.cells[k]?.[day] || '') {
     const names = namesOf(ps);
     const who = (txt) => { const n = String(txt).split(' - ')[0].trim().toLowerCase(); const i = names.findIndex((x) => x.toLowerCase() === n); return i >= 0 ? ps[i] : null; };
     const shiftOf = (p, day) => shiftBase(val('s' + p.id, day));
-    const check = (r, need, j) => d.days.forEach((day) => {
+    const check = (r, need, j, only) => d.days.filter((day) => !only || day === only).forEach((day) => {
       const v = d.cells[r.key]?.[day] || '';
       if (!v) { out.push({ key: r.key, day, group: g, need, index: j, empty: true }); return; }
       const p = who(v);
@@ -2178,7 +2196,14 @@ function ruleExtraChecks(d, val = (k, day) => d.cells[k]?.[day] || '') {
       out.push({ key: r.key, day, group: g, need, index: j, ok,
         problem: ok ? null : `${p.name} is in ${r.label || 'the box below'} on ${fmtDate(day)} but is ${isLeave(s) ? 'on leave' : !s ? 'not on a shift' : shiftBase(s) === 'OFF' ? 'off' : `on ${SHIFT_NAME[shiftBase(s)] || s}`} — needs someone on ${SHIFT_NAME[need]}` });
     });
-    if (rule.releases) releaseRowsOf(d, g).forEach((r, j) => { if (rule.releases[j]) check(r, rule.releases[j].by, j); });
+    if (rule.releases) {
+      const rows = releaseRowsOf(d, g), plan = releasePlan(d, rows, rule);
+      rows.forEach((r, j) => d.days.forEach((day) => {
+        // the shift written in the box says whose break it is; otherwise the row's usual break
+        const sh = relShift(d.cells[r.key]?.[day]); const rel = rule.releases.find((x) => x.shift === sh) || plan[j];
+        if (rel) check(r, rel.by, j, day);
+      }));
+    }
     if (rule.oncall) nightOnCallRowsOf(d, g).forEach((r) => check(r, rule.oncall, -1));
   }
   return out;
@@ -2304,7 +2329,7 @@ function autoFillWeek(d) {
     const ps = people.filter((p) => p.designation === g);
     const rule = ruleFor(d.section, g);
     if (rule && rule.offs) ruleFillGroup(d, g, ps, rule, fills, gaps, weekNo);
-    else genericFillGroup(d, g, ps, fills, gaps, notes, weekNo);
+    // groups without shift rules keep what was entered by hand
   }
   // the week as it will be after these fills
   const val = (k, day) => fills.find((f) => f.row_key === k && f.date === day)?.value ?? d.cells[k]?.[day] ?? '';
@@ -2320,13 +2345,13 @@ function autoFillWeek(d) {
     const used = new Map();
     const pickLeast = (list, avoid, i) => [...list].sort((a, b) => avoid.has(a.id) - avoid.has(b.id) || (used.get(a.id) || 0) - (used.get(b.id) || 0) || (ps.indexOf(a) + i) % ps.length - (ps.indexOf(b) + i) % ps.length)[0];
     if (rule.releases) {
-      const rows = releaseRowsOf(d, g);
+      const rows = releaseRowsOf(d, g), plan = releasePlan(d, rows, rule);
       rows.forEach((r) => handled.add(r.key));
       days.forEach((day, i) => {
         const today = new Set();
-        rule.releases.forEach((rel, j) => {
-          const r = rows[j];
-          if (!r) return;
+        rows.forEach((r, j) => {
+          const rel = plan[j];
+          if (!rel) return;
           const curV = d.cells[r.key]?.[day];
           if (curV && !stale.has(`${r.key}|${day}`)) return;
           const who = pickLeast(on(i, rel.by), today, i);
@@ -2351,13 +2376,6 @@ function autoFillWeek(d) {
         });
       }
     }
-  }
-  // Other on-call rows: same person as on the same weekday last week
-  for (const r of rosterRows(d).filter((x) => x.kind === 'extra' && x.oncall && !handled.has(x.key))) {
-    days.forEach((day, i) => {
-      const before = d.prev_cells?.[r.key]?.[pdays[i]];
-      if (before && !d.cells[r.key]?.[day]) fills.push({ row_key: r.key, date: day, value: before });
-    });
   }
   return { fills, gaps, notes };
 }
@@ -2412,7 +2430,7 @@ PAGES.roster = async (view, { id, query }) => {
     ${editing ? html`<div class="panel-body roster-tools">
       <span class="small muted">Click a box and pick the shift — it saves by itself. Use <strong>Copy last week</strong> to start from last week, or <strong>Clear week</strong> to start again. Public holidays are shown in pink.</span>
       <div class="spacer" style="flex:1"></div>
-      ${ROSTER_RULES_ENABLED ? html`<button class="btn small primary" id="autoFill">${icon('sparkles')} Auto-fill week</button>` : ''}
+      ${ROSTER_RULES_ENABLED && ROSTER_RULES[section] ? html`<button class="btn small primary" id="autoFill">${icon('sparkles')} Auto-fill week</button>` : ''}
       ${ROSTER_RULES_ENABLED && lastAutoFill && lastAutoFill.section === section && lastAutoFill.week === d.week_start ? html`<button class="btn small" id="undoFill">${icon('undo-2')} Undo auto-fill</button>` : ''}
       <button class="btn small" id="copyPrev">${icon('copy')} Copy last week</button>
       <button class="btn small danger" id="clearWk">${icon('eraser')} Clear week</button>
@@ -2537,7 +2555,7 @@ PAGES.roster = async (view, { id, query }) => {
     const rules = rosterRulesText(section, d);
     if (!(await confirmBox('Auto-fill this week',
       (rules.length ? `Fills the empty boxes of this week by these rules: ${rules.join(' ')} ` : '')
-      + 'Other staff follow last week as a guide. Leave and anything you have already entered stay as they are. You can change any box afterwards.',
+      + 'Other staff are not changed. Leave and anything you have already entered stay as they are. You can change any box afterwards.',
       'Auto-fill'))) return;
     busy(e.target, async () => {
       // Rules that need another break release line (e.g. Attendants: Night, Evening and Morning) get one added
