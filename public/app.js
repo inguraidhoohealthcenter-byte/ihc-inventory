@@ -2108,6 +2108,34 @@ function genericFillGroup(d, g, ps, fills, gaps, notes, weekNo) {
     });
 }
 
+// Follow last week by swapping rows: each person gets the week another person in the group worked last week
+// (so shifts and days off rotate). The swap that avoids Morning straight after Evening/Night is chosen.
+// Only empty boxes are filled; leave entered this week is kept and the missing cover is listed.
+function rotateFillGroup(d, g, ps, fills, gaps, notes) {
+  const days = d.days, pdays = d.prev_days || [];
+  const key = (p) => 's' + p.id;
+  const prev = (p, i) => d.prev_cells?.[key(p)]?.[pdays[i]] || '';
+  if (!ps.some((p) => pdays.some((_, i) => prev(p, i)))) { notes.push(`${g}: last week is empty — enter one week by hand and Auto-fill will follow it.`); return; }
+  const n = ps.length;
+  const clash = (shift) => (sat, v) => shiftBase(v) === 'M' && ['E', 'N'].includes(shiftBase(sat));
+  let bestK = 1 % n, bestBad = Infinity;
+  for (let t = 1; t <= n; t++) {
+    const k = t % n; // try a real swap first, keeping the same rows last
+    const bad = ps.reduce((a, p, j) => a + (clash()(prev(p, 6), prev(ps[(j + k) % n], 0)) ? 1 : 0), 0);
+    if (bad < bestBad) { bestBad = bad; bestK = k; }
+  }
+  ps.forEach((p, j) => {
+    const src = ps[(j + bestK) % n];
+    days.forEach((day, i) => {
+      const cur = d.cells[key(p)]?.[day] || '';
+      const v = prev(src, i);
+      if (cur) { if (isLeave(cur) && isWorkShift(v)) gaps.push(`${g}: ${DOW[dayIndex(day)]} ${fmtDate(day)} — ${p.name} is on leave; someone needs to cover ${v}`); return; }
+      if (v && !isLeave(v)) fills.push({ row_key: key(p), date: day, value: v });
+      else if (v) fills.push({ row_key: key(p), date: day, value: 'OFF' }); // last week's leave becomes a day off
+    });
+  });
+}
+
 // ----- Roster rules (from the health centre's rostering rules) -----
 // Per roster, per group of staff (matched on the designation):
 //   offs: days off each week (the same for everyone in the group)
@@ -2129,8 +2157,8 @@ const ROSTER_RULES = {
     // in a row without a day off; Night and Morning breaks released by Evening staff, Evening break by Morning staff
     { match: /attendant/i, offs: 2, equalOffs: true, splitOffs: true, workBetweenOffs: 5, nights: 3, restAfterNight: false, minM: 1, minE: 1, noMAfterE: true, maxRun: 6,
       releases: [{ shift: 'N', by: 'E' }, { shift: 'M', by: 'E' }, { shift: 'E', by: 'M' }] },
-    // Drivers: the Morning staff is on call 00:00 – 08:00 (their shifts are entered by hand)
-    { match: /driver/i, oncall: 'M' },
+    // Drivers: shifts follow last week (rotated); the Morning staff is on call 00:00 – 08:00
+    { match: /driver/i, oncall: 'M', followLastWeek: true },
   ],
   doctors: [
     // S. Health Care Administration Officer / Assistant: 1 day off a week; at least 2 on Morning and 2 on Evening;
@@ -2289,7 +2317,12 @@ function ruleFillGroup(d, g, ps, rule, fills, gaps, weekNo) {
   const avail = (i) => ps.filter((p) => empty(p, i) || isWorkShift(at(p, i))).length;
   const offs = (p) => plan.get(p.id).filter((v) => base(v) === 'OFF').length;
   const people = [...ps].sort((a, b) => rot(a) - rot(b));
-  const offTarget = (p) => (p.foreign_worker && !rule.equalOffs ? Math.min(1, rule.offs || 1) : rule.offs || 0);
+  // Leave counts as time off: someone on leave part of the week gets fewer days off (2 a week → 1 with 3–5 days of leave)
+  const leaveDays = (p) => plan.get(p.id).filter((v) => isLeave(v)).length;
+  const offTarget = (p) => {
+    const full = p.foreign_worker && !rule.equalOffs ? Math.min(1, rule.offs || 1) : rule.offs || 0;
+    return rule.equalOffs ? Math.round((full * (7 - leaveDays(p))) / 7) : full;
+  };
   // Working days in a row: leave and days off end a run; last week counts too
   const isWork = (v) => isWorkShift(v) || (!!v && !isLeave(v) && base(v) !== 'OFF');
   const longestRun = (p, extraOff = -1) => {
@@ -2433,6 +2466,7 @@ function autoFillWeek(d) {
     const ps = people.filter((p) => p.designation === g);
     const rule = ruleFor(d.section, g);
     if (rule && rule.offs) ruleFillGroup(d, g, ps, rule, fills, gaps, weekNo);
+    else if (rule?.followLastWeek) rotateFillGroup(d, g, ps, fills, gaps, notes);
     // groups without shift rules keep what was entered by hand
   }
   // the week as it will be after these fills
@@ -2492,7 +2526,7 @@ function rosterRulesText(section, d) {
     if (!r) continue;
     const t = [];
     if (r.offs) t.push(`${r.offs} day${r.offs === 1 ? '' : 's'} off each per week`);
-    if (r.offs && r.equalOffs) t.push('the same number of days off for everyone');
+    if (r.offs && r.equalOffs) t.push('the same number of days off for everyone (fewer in a week with leave)');
     if (r.splitOffs) t.push(`never 2 days off in a row${r.workBetweenOffs ? ` — one day off right before the nights, the other after about ${r.workBetweenOffs} work days` : ''}`);
     if (r.maxRun) t.push(`never more than ${r.maxRun} days in a row without a day off (counting last week)`);
     if (r.nights) t.push(`${r.nights} nights in a row each, taking turns (${String(d.config.night_order || DEFAULT_NIGHT_ORDER)}), with a day off the day before the nights (the Saturday before when nights start on a Sunday)${r.restAfterNight === false ? ' and no day off after them' : ''}`);
@@ -2500,6 +2534,7 @@ function rosterRulesText(section, d) {
     if (r.minM && r.minM > 1) t.push(`at least ${r.minM} on Morning and ${r.minE} on Evening every day`);
     if (r.noMAfterE) t.push('no Morning after Evening');
     if (r.releases) t.push(r.releases.map((x) => `${SHIFT_NAME[x.shift]} break released by ${SHIFT_NAME[x.by]} staff`).join(', ') + ' (never someone on leave or off)');
+    if (r.followLastWeek) t.push("shifts follow last week, swapped between them (each gets the other's week)");
     if (r.oncall) t.push(`${SHIFT_NAME[r.oncall]} staff on call 00:00 – 08:00`);
     out.push(`${g}: ${t.join('; ')}.`);
   }
