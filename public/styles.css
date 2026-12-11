@@ -1029,3 +1029,4 @@ a.list-row:hover { background: var(--hover); text-decoration: none; }
 .st-warn { color: var(--warn, #b45309); font-weight: 600; }
 .st-contract[hidden] { display: none; }
 .fin-cards.st-cards { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.st-move[hidden] { display: none; }

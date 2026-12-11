@@ -3483,12 +3483,12 @@ function staffForm(s, d, preset = {}) {
   const isNew = !s?.id;
   s = { section: 'other', employment: 'permanent', active: true, ...preset, ...(s || {}) };
   const des = [...new Set(d.staff.map((x) => x.designation))].sort();
-  const lockRoster = !isNew && s.has_duty && s.section !== 'other';
+  const origSection = s.section;
   const m = modal(isNew ? 'Add staff member' : `Edit ${s.name}`, html`<form class="form-grid">
     <div><label>Name *</label><input name="name" required maxlength="120" value="${s.name || ''}"></div>
     <div><label>Designation *</label><input name="designation" required maxlength="120" list="stDes" value="${s.designation || ''}" placeholder="e.g. Registered Nurse"><datalist id="stDes">${des.map((x) => html`<option value="${x}">`)}</datalist></div>
-    <div><label>Duty roster</label><select name="section" ${lockRoster ? raw('disabled') : ''}>${Object.entries(d.sections).map(([k, l]) => html`<option value="${k}" ${k === s.section ? raw('selected') : ''}>${l}</option>`)}</select>
-      ${lockRoster ? html`<div class="field-hint">Already has duty on this roster, so it stays here (past rosters are kept).</div>` : ''}</div>
+    <div><label>Duty roster</label><select name="section">${Object.entries(d.sections).map(([k, l]) => html`<option value="${k}" ${k === s.section ? raw('selected') : ''}>${l}</option>`)}</select></div>
+    <div class="st-move" hidden><label>Moving from</label><input type="date" name="move_from" value="${today()}"><div class="field-hint">Past weeks stay on the old roster and still count for leave.</div></div>
     <div><label>Joined on</label><input type="date" name="joined_date" value="${s.joined_date || ''}"><div class="field-hint">Used for leave years and work anniversaries.</div></div>
     <div class="full"><label>Employment</label><div class="seg-pick">${Object.entries(EMP).map(([k, l]) => html`<label class="check"><input type="radio" name="employment" value="${k}" ${s.employment === k ? raw('checked') : ''}> ${l}</label>`)}</div>
       <div class="field-hint">Contract staff get leave pro-rated to their contract and are in the Staff fund. Temporary staff are not in Leave balance or Staff fund.</div></div>
@@ -3508,14 +3508,23 @@ function staffForm(s, d, preset = {}) {
   };
   $$('input[name=employment], input[name=contract_start], input[name=contract_end]', m.el).forEach((x) => x.addEventListener('change', syncContract));
   syncContract();
+  const syncMove = () => { $('.st-move', m.el).hidden = isNew || f.section.value === origSection || origSection === 'other'; };
+  f.section.addEventListener('change', syncMove);
+  syncMove();
   return new Promise((resolve) => {
     $('[data-a=c]', m.el).onclick = () => { m.close(); resolve(null); };
     $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
       if (!f.reportValidity()) return;
-      const body = { name: f.name.value, designation: f.designation.value, section: lockRoster ? s.section : f.section.value, joined_date: f.joined_date.value,
+      const body = { name: f.name.value, designation: f.designation.value, section: f.section.value, joined_date: f.joined_date.value,
         employment: f.employment.value, foreign_worker: f.foreign_worker.value === '1', active: isNew ? true : f.active.checked,
         contract_start: f.contract_start.value, contract_end: f.contract_end.value };
       if (body.employment === 'contract' && body.contract_end < body.contract_start) throw new Error('The contract end must be after the start');
+      if (!isNew && body.section !== origSection && origSection !== 'other') {
+        body.move_from = f.move_from.value || today();
+        const ahead = await GET(`/staff/${s.id}/roster-ahead?from=${body.move_from}`);
+        if (ahead.boxes) body.clear_old = await confirmBox('Boxes on the old roster',
+          `${s.name} already has ${ahead.boxes} box${ahead.boxes === 1 ? '' : 'es'} filled on the ${d.sections[origSection]} roster from ${fmtDate(body.move_from)} (${fmtDate(ahead.first)} – ${fmtDate(ahead.last)}). Clear them from the old roster? Choose Cancel to keep them.`, 'Clear them');
+      }
       const r = isNew ? await POST('/staff', body) : await PUT('/staff/' + s.id, body);
       m.close(); toast(isNew ? `${body.name} added` : 'Saved', 'ok'); resolve({ ...body, id: isNew ? r.id : s.id });
     });
@@ -3592,7 +3601,8 @@ function otherStaffForm(s) {
   };
 }
 
-function rosterStaffModal(section, d) {
+function rosterStaffModal(section, d0) {
+  const d = { ...d0, staff: d0.staff.filter((s) => !s.moved) };
   const des = [...new Set(d.staff.map((s) => s.designation))];
   const row = (s) => html`<tr data-id="${s.id || ''}">
     <td><input name="designation" list="rdes" value="${s.designation || ''}" required></td>
