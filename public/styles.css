@@ -1030,3 +1030,6 @@ a.list-row:hover { background: var(--hover); text-decoration: none; }
 .st-contract[hidden] { display: none; }
 .fin-cards.st-cards { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 .st-move[hidden] { display: none; }
+tr.eq-cat td { background: var(--bg-soft, rgba(15,118,110,.06)); font-weight: 700; color: var(--brand-dark, #0f766e); padding-top: 10px; padding-bottom: 8px; }
+table.cardify tr.eq-cat { border: 0; box-shadow: none; background: transparent; padding: 0; margin: 16px 14px 0; }
+table.cardify tr.eq-cat td { border: 0; background: transparent; padding: 0; margin: 0; font-size: .95rem; }

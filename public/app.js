@@ -1276,7 +1276,7 @@ PAGES.assets = async (view, { id, query }) => {
     <div class="panel"><div class="panel-head"><form class="filters" id="flt">
       <div class="grow search"><label>Search</label>${icon('search')}<input name="q" type="search" placeholder="Name, tag, serial or model"></div>
       <div><label>Status</label><select name="status"><option value="">All</option>${Object.entries(ASSET_STATUS).map(([k, [l]]) => html`<option value="${k}" ${query.get('status') === k ? raw('selected') : ''}>${l}</option>`)}</select></div>
-      <div><label>Department</label><select name="department_id">${options(meta.departments, null, { blank: 'All' })}</select></div>
+      <div><label>Category</label><select name="category_id">${options(meta.categories.filter((c) => c.kind === 'equipment'), query.get('category_id'), { blank: 'All' })}</select></div>
       <div><label class="check" style="margin-top:22px"><input type="checkbox" name="service_due" ${query.get('service_due') ? raw('checked') : ''}> Service due (30 days)</label></div>
     </form></div><div id="out"></div></div>`.s;
   let rows = [];
@@ -1285,11 +1285,13 @@ PAGES.assets = async (view, { id, query }) => {
     const p = new URLSearchParams();
     if (f.q) p.set('q', f.q);
     if (f.status) p.set('status', f.status);
-    if (f.department_id) p.set('department_id', f.department_id);
+    if (f.category_id) p.set('category_id', f.category_id);
     if (f.service_due) p.set('service_due', '1');
     rows = (await GET('/assets?' + p)).assets;
+    let lastCat = null;
+    const catRow = (a) => { const c = a.category || 'No category'; if (c === lastCat) return ''; lastCat = c; return html`<tr class="eq-cat"><td colspan="7">${c} <span class="muted small">· ${rows.filter((x) => (x.category || 'No category') === c).length}</span></td></tr>`; };
     $('#out').innerHTML = html`${printHeader('Equipment register')}${rows.length ? html`<div class="table-wrap"><table><thead><tr><th>Tag</th><th>Equipment</th><th>Serial no.</th><th>Department / location</th><th>Status</th><th>Next service</th><th>Warranty</th></tr></thead><tbody>
-      ${rows.map((a) => html`<tr class="clickable" data-id="${a.id}"><td class="nowrap">${a.asset_tag}</td>
+      ${rows.map((a) => html`${catRow(a)}<tr class="clickable" data-id="${a.id}"><td class="nowrap">${a.asset_tag}</td>
         <td><strong>${a.name}</strong><div class="small muted">${[a.manufacturer, a.model].filter(Boolean).join(' ')}</div></td>
         <td class="small">${a.serial_no || ''}</td><td class="small">${a.department || ''}${a.location ? html`<div class="muted">${a.location}</div>` : ''}</td>
         <td>${assetBadge(a.status)}</td>
@@ -1303,8 +1305,8 @@ PAGES.assets = async (view, { id, query }) => {
   $('#flt').onchange = (e) => { if (e.target.name !== 'q') load(); };
   $('#add')?.addEventListener('click', () => assetForm(null, (r) => { location.hash = '#/assets/' + r.id; }));
   $('#csv').onclick = () => downloadExcel(`ihc-equipment-${today()}.xlsx`,
-    ['Asset tag', 'Name', 'Category', 'Manufacturer', 'Model', 'Serial no.', 'Department', 'Location', 'Status', 'Condition', 'Purchase date', 'Purchase cost', 'Supplier', 'Warranty until', 'Last service', 'Next service', 'Notes'],
-    rows.map((a) => [a.asset_tag, a.name, a.category, a.manufacturer, a.model, a.serial_no, a.department, a.location, ASSET_STATUS[a.status]?.[0], a.condition, a.purchase_date, a.purchase_cost, a.supplier, a.warranty_until, a.last_service_date, a.next_service_date, a.notes]),
+    ['Category', 'Asset tag', 'Name', 'Manufacturer', 'Model', 'Serial no.', 'Department', 'Location', 'Status', 'Condition', 'Purchase date', 'Purchase cost', 'Supplier', 'Warranty until', 'Last service', 'Next service', 'Notes'],
+    rows.map((a) => [a.category || 'No category', a.asset_tag, a.name, a.manufacturer, a.model, a.serial_no, a.department, a.location, ASSET_STATUS[a.status]?.[0], a.condition, a.purchase_date, a.purchase_cost, a.supplier, a.warranty_until, a.last_service_date, a.next_service_date, a.notes]),
     { title: 'Equipment register', period: `As of ${fmtDate(today())}`, totals: ['Purchase cost'], tint: (r) => (/repair|Out of order/i.test(r[8]) ? 'warn' : r[8] === 'Condemned' ? 'bad' : null) });
   await load();
 };
@@ -1316,7 +1318,7 @@ function assetForm(a, onSaved) {
   const m = modal(isNew ? 'Register equipment' : 'Edit equipment', html`<form class="form-grid" id="af">
     <div class="full"><label>Equipment name *</label><input name="name" required value="${a.name || ''}" placeholder="e.g. Digital BP monitor, Nebulizer, Examination couch"></div>
     <div><label>Asset tag</label><input name="asset_tag" value="${a.asset_tag || ''}" ${isNew ? raw('placeholder="Auto (IHC-EQ-0001)"') : raw('required')}></div>
-    <div><label>Category</label><select name="category_id">${options(meta.categories.filter((c) => c.kind === 'equipment'), a.category_id, { blank: '—' })}</select></div>
+    <div><label>Category</label><select name="category_id">${options(meta.categories.filter((c) => c.kind === 'equipment'), a.category_id, { blank: '—' })}${can('settings') ? html`<option value="__addcat">+ Add new category…</option>` : ''}</select></div>
     <div><label>Manufacturer</label><input name="manufacturer" value="${a.manufacturer || ''}"></div>
     <div><label>Model</label><input name="model" value="${a.model || ''}"></div>
     <div><label>Serial no.</label><input name="serial_no" value="${a.serial_no || ''}"></div>
@@ -1334,6 +1336,25 @@ function assetForm(a, onSaved) {
     ${!isNew ? html`<div class="full"><label>Note for history (if status or department changed)</label><input name="change_note"></div>` : ''}
   </form>`, { wide: true, foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">${isNew ? 'Register' : 'Save'}</button>` });
   $('[data-a=c]', m.el).onclick = m.close;
+  // "+ Add new category…" in the category list: add an equipment category and select it
+  const catSel = $('select[name=category_id]', m.el);
+  let catLast = catSel.value;
+  catSel.addEventListener('change', () => {
+    if (catSel.value !== '__addcat') { catLast = catSel.value; return; }
+    catSel.value = catLast;
+    const c = modal('Add equipment category', html`<form class="form-grid"><div class="full"><label>Name *</label><input name="name" required maxlength="120" placeholder="e.g. Monitors, Beds & furniture"></div></form>`,
+      { foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Add</button>` });
+    $('[data-a=c]', c.el).onclick = c.close;
+    $('form', c.el).onsubmit = (e) => { e.preventDefault(); $('[data-a=s]', c.el).click(); };
+    $('[data-a=s]', c.el).onclick = (e) => busy(e.target, async () => {
+      const f = $('form', c.el); if (!f.reportValidity()) return;
+      const r = await POST('/categories', { name: f.name.value, kind: 'equipment' });
+      await loadMeta(true);
+      const o = document.createElement('option'); o.value = r.id; o.textContent = f.name.value;
+      catSel.insertBefore(o, catSel.querySelector('option[value="__addcat"]'));
+      catSel.value = catLast = String(r.id); c.close(); toast(`${f.name.value} added`, 'ok');
+    });
+  });
   $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
     const f = $('#af', m.el);
     if (!f.reportValidity()) return;
@@ -2025,7 +2046,10 @@ PAGES.settings = async (view, { query }) => {
             <div class="panel"><div class="panel-head"><h2>${icon('building-2')} Departments / units</h2><span class="spacer"></span><button class="btn small" id="adddept">${icon('plus')} Add</button></div>
               <div class="table-wrap"><table class="no-cards"><tbody>${meta.departments.map((d) => html`<tr class="clickable" data-did="${d.id}"><td>${d.name}</td><td class="num">${d.active ? html`<span class="badge ok">Active</span>` : html`<span class="badge">Inactive</span>`}</td></tr>`)}</tbody></table></div></div>
             <div class="panel"><div class="panel-head"><h2>${icon('tag')} Item categories</h2><span class="spacer"></span><button class="btn small" id="addcat">${icon('plus')} Add</button></div>
-              <div class="table-wrap"><table class="no-cards"><tbody>${meta.categories.map((c) => html`<tr class="clickable" data-cid="${c.id}"><td>${c.name}</td><td class="small muted num">${KINDS[c.kind]}</td></tr>`)}</tbody></table></div></div>
+              <div class="table-wrap"><table class="no-cards"><tbody>${meta.categories.filter((c) => c.kind !== 'equipment').map((c) => html`<tr class="clickable" data-cid="${c.id}"><td>${c.name}</td><td class="small muted num">${KINDS[c.kind]}</td></tr>`)}</tbody></table></div></div>
+            <div class="panel"><div class="panel-head"><h2>${icon('stethoscope')} Equipment categories</h2><span class="spacer"></span><button class="btn small" id="addeqcat">${icon('plus')} Add</button></div>
+              <div class="panel-body small muted" style="padding-bottom:0">Used to group the Equipment register (and equipment stock items).</div>
+              <div class="table-wrap"><table class="no-cards"><tbody>${meta.categories.filter((c) => c.kind === 'equipment').map((c) => html`<tr class="clickable" data-cid="${c.id}"><td>${c.name}</td><td class="small muted num">${meta.asset_counts?.[c.id] ?? ''}</td></tr>`)}</tbody></table></div></div>
           </div>
           <div class="panel" id="holPanel"></div>
         </section>
@@ -2115,12 +2139,14 @@ PAGES.settings = async (view, { query }) => {
     $('#adduser').onclick = () => userForm(null, ua);
     $$('[data-uid]', view).forEach((tr) => tr.onclick = () => userForm(users.find((u) => String(u.id) === tr.dataset.uid), ua));
   }
-  const simple = (kind, rec) => {
+  const simple = (kind, rec, fixedKind) => {
     const isDept = kind === 'departments';
-    const m = modal(`${rec ? 'Edit' : 'Add'} ${isDept ? 'department' : 'category'}`, html`<form class="form-grid">
+    const eq = fixedKind === 'equipment' || rec?.kind === 'equipment';
+    const m = modal(`${rec ? 'Edit' : 'Add'} ${isDept ? 'department' : eq ? 'equipment category' : 'category'}`, html`<form class="form-grid">
       <div class="full"><label>Name *</label><input name="name" required value="${rec?.name || ''}"></div>
       ${isDept ? (rec ? html`<div class="full"><label class="check"><input type="checkbox" name="active" ${rec.active ? raw('checked') : ''}> Active</label></div>` : '')
-        : html`<div class="full"><label>Type *</label><select name="kind">${Object.entries(KINDS).map(([k, l]) => html`<option value="${k}" ${rec?.kind === k ? raw('selected') : ''}>${l}</option>`)}</select></div>`}
+        : eq ? html`<input type="hidden" name="kind" value="equipment">`
+        : html`<div class="full"><label>Type *</label><select name="kind">${Object.entries(KINDS).filter(([k]) => k !== 'equipment' || rec).map(([k, l]) => html`<option value="${k}" ${rec?.kind === k ? raw('selected') : ''}>${l}</option>`)}</select></div>`}
     </form>`, { foot: html`${rec ? html`<button class="btn danger" data-a="del" style="margin-right:auto">Delete</button>` : ''}<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
     $('[data-a=c]', m.el).onclick = m.close;
     if (rec) $('[data-a=del]', m.el).onclick = async () => {
@@ -2132,11 +2158,12 @@ PAGES.settings = async (view, { query }) => {
       const f = $('form', m.el);
       if (!f.reportValidity()) return;
       rec ? await PUT(`/${kind}/${rec.id}`, formData(f)) : await POST(`/${kind}`, formData(f));
-      m.close(); toast('Saved', 'ok'); route();
+      await loadMeta(true); m.close(); toast('Saved', 'ok'); route();
     });
   };
   $('#adddept').onclick = () => simple('departments');
   $('#addcat').onclick = () => simple('categories');
+  $('#addeqcat').onclick = () => simple('categories', null, 'equipment');
   $$('[data-did]', view).forEach((tr) => tr.onclick = () => simple('departments', meta.departments.find((d) => String(d.id) === tr.dataset.did)));
   $$('[data-cid]', view).forEach((tr) => tr.onclick = () => simple('categories', meta.categories.find((d) => String(d.id) === tr.dataset.cid)));
 };
@@ -3366,9 +3393,9 @@ PAGES.leave = async (view, { query }) => {
   const cell2 = (b) => html`<td class="num bal-cell ${b.no_pay ? 'bal-np' : b.left === 0 ? 'bal-zero' : ''}"><strong>${b.left}</strong><span class="muted small"> / ${b.entitled}</span>
     <div class="small ${b.no_pay ? '' : 'muted'}">${b.used} used${b.no_pay ? html` · <b>${b.no_pay} no pay</b>` : ''}</div>${b.adjusted ? html`<div class="bal-adj" title="Set by hand on ${fmtDate(b.adjusted.as_of)}">adjusted</div>` : ''}</td>`;
   view.innerHTML = html`
-    <div class="page-head"><div><h1>Leave balance</h1><div class="muted small">Leave entered in the duty rosters is deducted automatically. Staff not on a duty roster can be added here and their leave recorded by dates. Each leave year starts on the staff member's joining date.</div></div>
+    <div class="page-head"><div><h1>Leave balance</h1><div class="muted small">Everyone on the Staff page (except temporary staff) is listed here automatically. Leave entered in the duty rosters is deducted automatically; for staff not on a roster, click their name to record leave by dates. Each leave year starts on the joining date (contract staff: the contract period).</div></div>
       <div class="spacer"></div>
-      <div class="btn-row">${d.can_edit ? html`<button class="btn primary" id="addOther">${icon('plus')} Add staff not on a roster</button><button class="btn" id="ent">${icon('calendar-range')} Leave days per year</button>` : ''}<button class="btn" id="xls">${icon('file-spreadsheet')} Export Excel</button><button class="btn" data-print>${icon('printer')} Print</button></div></div>
+      <div class="btn-row">${can('staff_view') ? html`<a class="btn" href="#/staff">${icon('users')} Staff list</a>` : ''}${d.can_edit ? html`<button class="btn" id="ent">${icon('calendar-range')} Leave days per year</button>` : ''}<button class="btn" id="xls">${icon('file-spreadsheet')} Export Excel</button><button class="btn" data-print>${icon('printer')} Print</button></div></div>
     ${missing ? html`<div class="rule-warn no-print" style="margin-bottom:14px">${missing} staff ${missing === 1 ? 'has' : 'have'} no joining date yet, so their leave is counted for the calendar year (January – December). ${d.can_edit ? 'Click a name to add the joining date.' : ''}</div>` : ''}
     <div class="panel"><div class="panel-body no-print"><form class="filters" id="f">
       <div><label>Balance on</label><input type="date" name="date" value="${date}"></div>
@@ -3379,12 +3406,11 @@ PAGES.leave = async (view, { query }) => {
       <tbody>${list.length ? list.map((s) => html`<tr class="clickable" data-id="${s.id}"><td><strong>${s.name}</strong><div class="small muted">${s.designation}${s.foreign_worker ? html` · <span class="badge">foreign</span>` : ''}${s.section === 'other' ? html` · <span class="badge info">not on a roster</span>` : ''}</div></td>
         <td class="nowrap">${s.joined_date ? fmtDate(s.joined_date) : html`<span class="badge warn">Not set</span>`}</td>
         <td class="small nowrap">${balYear(s.year)}${s.year.contract ? html`<div class="muted">contract period${s.year.ended ? ' · ended' : s.year.not_started ? ' · not started' : ''}</div>` : s.year.calendar ? html`<div class="muted">calendar year</div>` : s.year.not_started ? html`<div class="muted">starts later</div>` : ''}</td>
-        ${d.types.map((t) => cell(s.balance[t.code], t))}</tr>`) : html`<tr><td colspan="${3 + d.types.length}" class="empty">${section === 'other' ? 'No staff added yet. Click “Add staff not on a roster”.' : 'No staff found.'}</td></tr>`}</tbody></table></div></div>`.s;
+        ${d.types.map((t) => cell(s.balance[t.code], t))}</tr>`) : html`<tr><td colspan="${3 + d.types.length}" class="empty">${section === 'other' ? 'No staff here yet. Add them on the Staff page.' : 'No staff found.'}</td></tr>`}</tbody></table></div></div>`.s;
   const f = $('#f', view);
   f.onsubmit = (e) => { e.preventDefault(); location.hash = `#/leave?${new URLSearchParams([...new FormData(f)].filter(([, v]) => v))}`; };
   f.elements.roster.onchange = () => f.requestSubmit();
   $$('tr[data-id]', view).forEach((tr) => tr.onclick = () => leaveDetail(+tr.dataset.id, date, d.can_edit));
-  if ($('#addOther', view)) $('#addOther', view).onclick = () => otherStaffForm(null);
   $('#xls', view).onclick = () => downloadExcel(`ihc-leave-balance-${date}.xlsx`,
     ['Name', 'Designation', 'Roster', 'Joined', 'Leave year from', 'Leave year to', ...d.types.flatMap((t) => [`${t.code} entitled`, `${t.code} used`, `${t.code} left`, `${t.code} no pay`])],
     list.map((s) => [s.name, s.designation, s.roster, s.joined_date ? fmtDate(s.joined_date) : 'Not set', fmtDate(s.year.start), fmtDate(s.year.end),
@@ -3436,11 +3462,11 @@ async function leaveDetail(id, date, canEdit) {
       ${r.days.map((x) => html`<tr class="${x.no_pay ? 'bal-nprow' : ''}"><td>${fmtDate(x.date)} <span class="muted small">${new Date(x.date + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' })}</span></td>
         <td><strong>${x.code}</strong> <span class="muted small">${r.types.find((t) => t.code === x.code).name}</span></td><td class="num">${x.not_counted ? '—' : x.count}</td><td>${x.no_pay ? html`<span class="badge bad">No pay</span>` : x.not_counted ? html`<span class="badge">Not deducted · ${x.not_counted}</span>` : ''}</td>${canEdit ? html`<td><button class="btn small" data-deldate="${x.date}" aria-label="Remove leave on ${fmtDate(x.date)}">Remove</button></td>` : ''}</tr>`)}
       </tbody></table></div>` : html`<div class="empty">No leave ${r.other ? 'recorded' : 'in the rosters'} ${adj.length ? 'after the adjustment' : 'in this leave year'}.</div>`}`,
-  { wide: true, foot: canEdit && r.other ? html`<button class="btn" data-a="edit" style="margin-right:auto">Edit name / designation</button><button class="btn primary" data-a="close">Close</button>` : '' });
+  { wide: true, foot: canEdit && r.other && can('staff_edit') ? html`<a class="btn" href="#/staff" data-a="edit" style="margin-right:auto">Edit on the Staff page</a><button class="btn primary" data-a="close">Close</button>` : '' });
   if (canEdit) {
     if (r.other) {
       $('[data-a=close]', m.el).onclick = m.close;
-      $('[data-a=edit]', m.el).onclick = () => { m.close(); otherStaffForm(r); };
+      $('[data-a=edit]', m.el)?.addEventListener('click', () => m.close());
     }
     $('#lf', m.el).onsubmit = (e) => { e.preventDefault(); const f = e.target; busy(f.querySelector('button'), async () => {
       if (!f.reportValidity()) return;
