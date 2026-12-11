@@ -432,6 +432,7 @@ const NAV = [
     ['roster/nurses', 'calendar-days', 'Nurses', 'roster:nurses'],
     ['roster/doctors', 'calendar-days', 'CSO', 'roster:doctors'],
     ['leave', 'plane', 'Leave balance', 'leave_view'],
+    ['anniversaries', 'party-popper', 'Work anniversaries', null],
   ] },
   { group: 'Reports', items: [['reports', 'chart-column', 'Reports & analytics', 'reports']] },
   { group: 'Finance', items: [['pv', 'receipt', 'Payment vouchers', 'pv']] },
@@ -1504,6 +1505,115 @@ PAGES.suppliers = async (view) => {
   const reload = async () => { await loadMeta(true); route(); };
   $('#add')?.addEventListener('click', () => supplierForm(null, reload));
   if (can('stock_manage')) $$('[data-id]', view).forEach((tr) => tr.onclick = () => supplierForm(meta.suppliers.find((s) => String(s.id) === tr.dataset.id), reload));
+};
+
+// ---------------------------------------------------------------------------
+// Work anniversaries — from each staff member's joined date (set in the roster's Staff list)
+// ---------------------------------------------------------------------------
+// A small banner on the dashboard on anyone's work anniversary
+{
+  const dash = PAGES.dashboard;
+  PAGES.dashboard = async (view, ctx) => {
+    await dash(view, ctx);
+    try {
+      const [lib, data] = await Promise.all([loadAnniv(), GET('/anniversaries')]);
+      const t = today();
+      const list = data.staff.filter((s) => s.joined_date).map((s) => ({ ...s, info: lib.serviceInfo(s.joined_date, t) })).filter((s) => s.info.isToday);
+      const hero = $('.dash-hero', view);
+      if (!list.length || !hero || $('.anv-banner', view)) return;
+      hero.insertAdjacentHTML('afterend', html`<a class="anv-banner" href="#/anniversaries">${icon('party-popper')}<span><b>Happy Work Anniversary!</b> ${list.map((s) => `${s.name} (${s.info.nextYears} ${s.info.nextYears === 1 ? 'year' : 'years'})`).join(', ')}</span>${icon('chevron-right')}</a>`.s);
+    } catch { /* the dashboard works without it */ }
+  };
+}
+
+PAGES.anniversaries = async (view) => {
+  const [lib, data, photos0] = await Promise.all([loadAnniv(), GET('/anniversaries'), GET('/staff-photos').catch(() => ({}))]);
+  const photos = { ...photos0 };
+  const t = today();
+  let q = '';
+  const withDate = data.staff.filter((s) => s.joined_date).map((s) => ({ ...s, info: lib.serviceInfo(s.joined_date, t) }));
+  const noDate = data.staff.filter((s) => !s.joined_date);
+  const todays = withDate.filter((s) => s.info.isToday);
+  const soon = withDate.filter((s) => !s.info.isToday && s.info.daysTo <= 30 && s.info.nextYears > 0).sort((a, b) => a.info.daysTo - b.info.daysTo);
+  const face = (s, cls = 'anv-face') => photos[s.id]
+    ? html`<img class="${cls}" src="${photos[s.id]}" alt="">`
+    : html`<span class="${cls} anv-initials">${s.name.replace(/^(dr\.?|mr\.?|ms\.?|mrs\.?)\s+/i, '').split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase()}</span>`;
+  const longDate = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const when = (n) => (n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : `In ${n} days`);
+  const draw = () => {
+    const term = q.trim().toLowerCase();
+    const list = withDate.filter((s) => !term || [s.name, s.designation, s.roster].join(' ').toLowerCase().includes(term))
+      .sort((a, b) => a.info.daysTo - b.info.daysTo || a.name.localeCompare(b.name));
+    view.innerHTML = html`<div class="page-head"><div><h1>Work anniversaries</h1><div class="muted small">Celebrating the years our team has given to Inguraidhoo Health Center</div></div></div>
+      ${todays.length ? html`<div class="anv-today">${todays.map((s) => html`<div class="anv-hero">
+          <div class="anv-confetti" aria-hidden="true"></div>
+          <div class="anv-photo">${face(s, 'anv-face big')}<span class="anv-years"><b>${s.info.nextYears}</b>${s.info.nextYears === 1 ? 'year' : 'years'}</span></div>
+          <div class="anv-hero-text"><div class="anv-kicker">${icon('party-popper')} Happy Work Anniversary</div>
+            <h2>${s.name}</h2><div class="anv-role">${s.designation}</div>
+            <p class="anv-words">“${lib.greeting(s.info.nextYears, s.id)}”</p>
+            <div class="muted small">With us since ${longDate(s.joined_date)} · ${lib.ordinal(s.info.nextYears)} work anniversary</div>
+            <div class="btn-row" style="margin-top:12px"><button class="btn primary" data-card="${s.id}">${icon('sparkles')} Greeting card</button>${data.can_edit_photos ? html`<button class="btn" data-photo="${s.id}">${icon('camera')} Photo</button>` : ''}</div></div>
+        </div>`)}</div>`
+        : html`<div class="panel anv-none"><div class="panel-body">${icon('party-popper')} <span>No work anniversaries today.${soon[0] ? html` Next: <b>${soon[0].name}</b> — ${lib.ordinal(soon[0].info.nextYears)} anniversary on ${fmtDate(soon[0].info.next)}.` : ''}</span></div></div>`}
+      <div class="panel"><div class="panel-head"><h2>${icon('calendar-days')} Coming up — next 30 days</h2></div>
+        ${soon.length ? html`<div class="anv-soon">${soon.map((s) => html`<button class="anv-soon-item" data-card="${s.id}">${face(s)}<span class="anv-soon-text"><b>${s.name}</b><span class="muted small">${s.designation}</span></span>
+            <span class="anv-soon-when"><b>${lib.ordinal(s.info.nextYears)}</b><span class="small">${fmtDate(s.info.next)} · ${when(s.info.daysTo)}</span></span></button>`)}</div>`
+        : html`<div class="panel-body muted">No work anniversaries in the next 30 days.</div>`}</div>
+      <div class="panel"><div class="panel-head"><h2>${icon('award')} Years of service</h2><span class="spacer"></span><input type="search" id="anvQ" value="${q}" placeholder="Search name or role…" style="max-width:240px;height:36px"></div>
+        <div class="table-wrap"><table class="anv-table"><thead><tr><th></th><th>Name</th><th>Joined</th><th>Service</th><th>Next anniversary</th><th></th></tr></thead><tbody>
+        ${list.map((s) => html`<tr><td>${face(s, 'anv-face sm')}</td><td><b>${s.name}</b><div class="muted small">${s.designation} · ${s.roster}</div></td>
+          <td>${fmtDate(s.joined_date)}</td><td>${lib.serviceText(s.info)}</td>
+          <td>${s.info.nextYears > 0 ? html`${fmtDate(s.info.next)} <span class="badge${s.info.daysTo <= 30 ? ' ok' : ''}">${lib.ordinal(s.info.nextYears)}</span><div class="muted small">${when(s.info.daysTo)}</div>` : '—'}</td>
+          <td class="anv-acts">${s.info.nextYears > 0 ? html`<button class="btn small" data-card="${s.id}" title="Greeting card">${icon('sparkles')}</button>` : ''}${data.can_edit_photos ? html`<button class="btn small" data-photo="${s.id}" title="Photo">${icon('camera')}</button>` : ''}</td></tr>`)}
+        </tbody></table></div></div>
+      ${noDate.length ? html`<div class="panel"><div class="panel-head"><h2>${icon('circle-alert')} Joined date missing (${noDate.length})</h2></div><div class="panel-body small">
+        ${noDate.map((s) => s.name).join(', ')}.<div class="muted" style="margin-top:6px">Add the joined date in <b>Staff list</b> on the roster page (or in Leave balance) and they will appear here.</div></div></div>` : ''}`.s;
+    cardify(view);
+    const qi = $('#anvQ', view);
+    qi.oninput = () => { q = qi.value; const pos = qi.selectionStart; draw(); const q2 = $('#anvQ', view); q2.focus(); q2.setSelectionRange(pos, pos); };
+    $$('[data-card]', view).forEach((b) => b.onclick = () => openCard(withDate.find((s) => String(s.id) === b.dataset.card)));
+    $$('[data-photo]', view).forEach((b) => b.onclick = () => photoDialog(data.staff.find((s) => String(s.id) === b.dataset.photo)));
+  };
+  const cardBlob = (cv) => new Promise((res) => cv.toBlob(res, 'image/png'));
+  const openCard = async (s) => {
+    const years = s.info.nextYears, message = lib.greeting(years, s.id);
+    const cv = await lib.annivCard({ name: s.name, designation: s.designation, joined: s.joined_date, years, photo: photos[s.id], message });
+    cv.style.width = '100%'; cv.style.height = 'auto'; cv.style.borderRadius = '12px';
+    const file = `Work-anniversary_${s.name.replace(/[^\w-]+/g, '-')}_${years}-years.png`;
+    const m = modal(`${s.name} — ${lib.ordinal(years)} work anniversary`, html`<div class="anv-card-wrap"></div>
+      <p class="muted small" style="margin-top:8px">${s.info.isToday ? 'Today!' : `${fmtDate(s.info.next)} · ${when(s.info.daysTo)}`} Share it on WhatsApp or Viber, or download it to print.</p>`, {
+      foot: html`<button class="btn" data-a="dl">${icon('download')} Download</button>${navigator.share ? html`<button class="btn primary" data-a="share">${icon('share-2')} Share</button>` : ''}` });
+    $('.anv-card-wrap', m.el).appendChild(cv);
+    $('[data-a=dl]', m.el).onclick = async () => saveBlob(await cardBlob(cv), file);
+    $('[data-a=share]', m.el)?.addEventListener('click', async () => {
+      const f = new File([await cardBlob(cv)], file, { type: 'image/png' });
+      try {
+        if (navigator.canShare?.({ files: [f] })) await navigator.share({ files: [f], title: 'Happy Work Anniversary', text: `Happy ${lib.ordinal(years)} Work Anniversary, ${s.name}! ${message}` });
+        else saveBlob(f, file);
+      } catch (e) { if (e?.name !== 'AbortError') saveBlob(f, file); }
+    });
+  };
+  const photoDialog = (s) => {
+    const m = modal(`Photo — ${s.name}`, html`<div class="anv-photo-edit">${face(s, 'anv-face big')}</div>
+      <p class="muted small">Choose a clear photo of the face. It is cropped to a square and made small before saving.</p>
+      <input type="file" accept="image/*" id="anvFile" hidden>`, {
+      foot: html`${photos[s.id] ? html`<button class="btn danger" data-a="del" style="margin-right:auto">${icon('trash-2')} Remove photo</button>` : ''}<button class="btn primary" data-a="pick">${icon('camera')} Choose photo</button>` });
+    const inp = $('#anvFile', m.el);
+    $('[data-a=pick]', m.el).onclick = () => inp.click();
+    inp.onchange = async () => {
+      const f = inp.files[0]; if (!f) return;
+      try {
+        const photo = await lib.photoFromFile(f);
+        await api('PUT', `/staff-photo/${s.id}`, { photo });
+        photos[s.id] = photo; m.close(); toast(`Photo saved for ${s.name}`, 'ok'); draw();
+      } catch (e) { toast(e.message, 'error'); }
+    };
+    $('[data-a=del]', m.el)?.addEventListener('click', async () => {
+      if (!(await confirmBox('Remove photo', `Remove ${s.name}'s photo?`, 'Remove'))) return;
+      try { await api('DELETE', `/staff-photo/${s.id}`); delete photos[s.id]; m.close(); toast('Photo removed', 'ok'); draw(); } catch (e) { toast(e.message, 'error'); }
+    });
+  };
+  draw();
 };
 
 // ---------------------------------------------------------------------------
@@ -3155,6 +3265,8 @@ function rosterConfigModal(section, d) {
 // ---------------------------------------------------------------------------
 let pvLib = null;
 const loadPv = async () => (pvLib ||= await import('./pv.js'));
+let annivLib = null;
+const loadAnniv = async () => (annivLib ||= await import('./anniv.js'));
 const PV_DRAFT = 'ihc_pv_draft';
 const pvFile = (v, ext) => `PV_${String(v.pvNo || 'draft').replace(/[^\w-]+/g, '-')}${v.vendor ? '_' + v.vendor.replace(/[^\w-]+/g, '-').slice(0, 40) : ''}.${ext}`;
 function saveBlob(blob, name) {
