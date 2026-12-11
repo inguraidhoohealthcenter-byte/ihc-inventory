@@ -113,7 +113,18 @@ const ROLES = Object.keys(ROLE_RANK);
 // What a non-admin account may do. Administrators can do everything, including managing user accounts.
 const PERMS = ['stock_view', 'stock_issue', 'stock_manage', 'equipment_view', 'equipment_log', 'equipment_manage',
   'roster_view_hca', 'roster_edit_hca', 'roster_view_nurses', 'roster_edit_nurses', 'roster_view_doctors', 'roster_edit_doctors',
-  'leave_view', 'leave_edit', 'reports', 'settings', 'pv'];
+  'leave_view', 'leave_edit', 'reports', 'settings', 'anniv_view', 'anniv_edit',
+  'pv', 'petty_view', 'petty_edit', 'budget_view', 'budget_edit', 'stafffund_view', 'stafffund_edit', 'fin_report'];
+// Access lists saved before the finance and anniversary choices existed carry no '_v2' mark:
+// they keep what they could do then (everyone saw anniversaries; 'pv' covered all the finance pages).
+const PERMS_V2 = '_v2';
+const FIN_ALL = ['petty_view', 'petty_edit', 'budget_view', 'budget_edit', 'stafffund_view', 'stafffund_edit', 'fin_report'];
+function olderPerms(list) {
+  const p = [...list, 'anniv_view'];
+  if (['leave_edit', 'settings', 'roster_edit_hca', 'roster_edit_nurses', 'roster_edit_doctors'].some((x) => list.includes(x))) p.push('anniv_edit');
+  if (list.includes('pv')) p.push(...FIN_ALL);
+  return p;
+}
 // Accounts made before access lists existed: work out their access from the old role
 function legacyPerms(u) {
   const r = ROLE_RANK[u.role] || 1;
@@ -126,9 +137,11 @@ function legacyPerms(u) {
 function permsOf(u) {
   if (!u) return new Set();
   if (u.role === 'admin') return new Set(PERMS);
-  return new Set(Array.isArray(u.permissions) ? u.permissions.filter((x) => PERMS.includes(x)) : legacyPerms(u));
+  const list = Array.isArray(u.permissions) ? (u.permissions.includes(PERMS_V2) ? u.permissions : olderPerms(u.permissions)) : olderPerms(legacyPerms(u));
+  return new Set(list.filter((x) => PERMS.includes(x)));
 }
-const can = (u, p) => !!u && (u.role === 'admin' || permsOf(u).has(p));
+const can = (u, p) => !!u && (u.role === 'admin' || (Array.isArray(p) ? p.some((x) => permsOf(u).has(x)) : permsOf(u).has(p)));
+// p may be a list: any one of them is enough
 function needPerm(user, p, msg) {
   if (!user) fail(401, 'Please sign in');
   if (!can(user, p)) fail(403, msg || 'You do not have permission to do this');
@@ -140,7 +153,9 @@ function cleanPerms(list) {
   if (set.has('equipment_manage') || set.has('equipment_log')) set.add('equipment_view');
   for (const sec of ['hca', 'nurses', 'doctors']) if (set.has('roster_edit_' + sec)) set.add('roster_view_' + sec);
   if (set.has('leave_edit')) set.add('leave_view');
-  return PERMS.filter((x) => set.has(x));
+  if (set.has('anniv_edit')) set.add('anniv_view');
+  for (const f of ['petty', 'budget', 'stafffund']) if (set.has(f + '_edit')) set.add(f + '_view');
+  return [...PERMS.filter((x) => set.has(x)), PERMS_V2];
 }
 
 async function createSession(userId) {
@@ -467,18 +482,21 @@ async function savePvConfig(c) {
 }
 const pvNoClean = (v) => { const s = str(v, 60); if (s && !/^[A-Za-z0-9/._\- ]+$/.test(s)) fail(400, 'PV number can only use letters, numbers and / - .'); return s || ''; };
 // PV/1622/2026/0045 -> [2026, 45]; used to make sure the latest number only goes forward
+const ANY_FIN_PV = ['pv', 'petty_view', 'budget_view', 'stafffund_view', 'fin_report'];
 const pvKey = (s) => { const m = String(s || '').match(/(\d{4})\D+(\d+)\s*$/); return m ? [+m[1], +m[2]] : null; };
 const pvNewer = (a, b) => { const x = pvKey(a), y = pvKey(b); if (!x || !y) return true; return x[0] > y[0] || (x[0] === y[0] && x[1] > y[1]); };
 route('GET', '/pv/config', async ({ user }) => {
-  needPerm(user, 'pv');
+  needPerm(user, ANY_FIN_PV);
   return pvConfig();
 });
 route('PUT', '/pv/config', async ({ user, body }) => {
-  needPerm(user, 'pv');
+  // Finance users may add GL codes; the rest of the voucher set-up needs voucher access
+  needPerm(user, body.latest !== undefined || body.signatories !== undefined ? 'pv' : ['pv', 'petty_edit', 'budget_edit', 'stafffund_edit']);
   const c = await pvConfig();
   if (body.latest !== undefined) c.latest = pvNoClean(body.latest);
   if (body.gl_codes !== undefined) {
     if (!Array.isArray(body.gl_codes)) fail(400, 'GL codes must be a list');
+    if (!can(user, 'pv') && c.gl_codes.some((g) => !body.gl_codes.map(String).includes(String(g)))) fail(403, 'Only payment voucher users can remove GL codes');
     const codes = [...new Set(body.gl_codes.map((x) => String(x).trim()).filter(Boolean))];
     for (const g of codes) if (!/^\d{3,12}$/.test(g)) fail(400, `GL code “${g}” should be numbers only`);
     if (codes.length > 500) fail(400, 'Too many GL codes');
@@ -655,16 +673,22 @@ async function uncountedPvs() {
   return out.sort((a, b) => String(a.pv_no).localeCompare(String(b.pv_no)));
 }
 
+// Who may see or change each fund
+const FUND_VIEW = { petty: 'petty_view', budget: 'budget_view', staff: 'stafffund_view' };
+const FUND_EDIT = { petty: 'petty_edit', budget: 'budget_edit', staff: 'stafffund_edit' };
+const ANY_FIN = ['pv', 'petty_view', 'budget_view', 'stafffund_view', 'fin_report'];
 route('GET', '/funds/summary', async ({ user, url }) => {
-  needPerm(user, 'pv');
+  needPerm(user, ANY_FIN);
   await needFunds();
   const year = +url.searchParams.get('year') || new Date().getFullYear();
   const [petty, staff, budget, config, uncounted] = await Promise.all([balanceOf('petty'), balanceOf('staff'), budgetFor(year), fundConfig(), uncountedPvs()]);
   return { petty, staff, budget, config, uncounted };
 });
-route('GET', '/funds/config', async ({ user }) => { needPerm(user, 'pv'); return fundConfig(); });
+route('GET', '/funds/config', async ({ user }) => { needPerm(user, ANY_FIN); return fundConfig(); });
 route('PUT', '/funds/config', async ({ user, body }) => {
-  needPerm(user, 'pv');
+  if (body.staff_monthly !== undefined) needPerm(user, 'stafffund_edit', 'You do not have permission to change the staff fund');
+  if (body.petty_low !== undefined) needPerm(user, 'petty_edit', 'You do not have permission to change petty cash');
+  needPerm(user, ANY_FIN);
   const c = { ...(await fundConfig()) };
   if (body.staff_monthly !== undefined) c.staff_monthly = Math.max(0, money(body.staff_monthly));
   if (body.petty_low !== undefined) c.petty_low = Math.max(0, money(body.petty_low));
@@ -673,10 +697,11 @@ route('PUT', '/funds/config', async ({ user, body }) => {
 });
 // One fund's entries for a date range, with the balance before, running balance and totals
 route('GET', '/funds/entries', async ({ user, url }) => {
-  needPerm(user, 'pv');
+  if (!user) fail(401, 'Please sign in');
   await needFunds();
   const fund = url.searchParams.get('fund');
   if (fund && !FUNDS[fund]) fail(400, 'Unknown fund');
+  needPerm(user, fund ? [FUND_VIEW[fund], 'fin_report'] : 'fin_report');
   const from = url.searchParams.get('from') || '2000-01-01', to = url.searchParams.get('to') || '2100-12-31';
   const gl = url.searchParams.get('gl') || null;
   const rows = await q(`select e.id, e.fund, e.direction, to_char(e.entry_date, 'YYYY-MM-DD') as date, e.amount::float as amount, e.description,
@@ -705,38 +730,42 @@ const cleanEntry = (b) => {
     staff_id: b.staff_id ? +b.staff_id : null, period: /^\d{4}-\d{2}$/.test(b.period || '') ? b.period : null };
 };
 route('POST', '/funds/entries', async ({ user, body }) => {
-  needPerm(user, 'pv');
+  if (!user) fail(401, 'Please sign in');
   await needFunds();
   const e = cleanEntry(body);
+  needPerm(user, FUND_EDIT[e.fund]);
   return q1(`insert into fund_entries(fund, direction, entry_date, amount, description, gl_code, staff_id, period, created_by)
     values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`, [e.fund, e.direction, e.date, e.amount, e.description, e.gl, e.staff_id, e.period, user.id]);
 });
 route('PUT', '/funds/entries/:id', async ({ user, body, params }) => {
-  needPerm(user, 'pv');
-  const old = await q1(`select pv_no from fund_entries where id = $1`, [+params.id]);
+  if (!user) fail(401, 'Please sign in');
+  const old = await q1(`select pv_no, fund from fund_entries where id = $1`, [+params.id]);
   if (!old) fail(404, 'Entry not found');
+  needPerm(user, FUND_EDIT[old.fund]);
   if (old.pv_no) fail(400, `This comes from ${old.pv_no}. Change the payment voucher instead.`);
   const e = cleanEntry(body);
+  needPerm(user, FUND_EDIT[e.fund]);
   await q(`update fund_entries set fund = $1, direction = $2, entry_date = $3, amount = $4, description = $5, gl_code = $6, staff_id = $7, period = $8 where id = $9`,
     [e.fund, e.direction, e.date, e.amount, e.description, e.gl, e.staff_id, e.period, +params.id]);
   return { ok: true };
 });
 route('DELETE', '/funds/entries/:id', async ({ user, params }) => {
-  needPerm(user, 'pv');
-  const old = await q1(`select pv_no from fund_entries where id = $1`, [+params.id]);
+  if (!user) fail(401, 'Please sign in');
+  const old = await q1(`select pv_no, fund from fund_entries where id = $1`, [+params.id]);
   if (!old) fail(404, 'Entry not found');
+  needPerm(user, FUND_EDIT[old.fund]);
   if (old.pv_no) fail(400, `This comes from ${old.pv_no}. It is removed only when that voucher is deleted.`);
   await q(`delete from fund_entries where id = $1`, [+params.id]);
   return { ok: true };
 });
 // Budget per GL code per year
 route('GET', '/funds/budget', async ({ user, url }) => {
-  needPerm(user, 'pv');
+  needPerm(user, ['budget_view', 'fin_report']);
   await needFunds();
   return budgetFor(+url.searchParams.get('year') || new Date().getFullYear());
 });
 route('PUT', '/funds/budget', async ({ user, body }) => {
-  needPerm(user, 'pv');
+  needPerm(user, 'budget_edit');
   await needFunds();
   const year = +body.year, gl = str(body.gl_code, 20) || '', amount = money(body.amount);
   if (!(year >= 2000 && year <= 2100)) fail(400, 'Choose a year');
@@ -748,14 +777,14 @@ route('PUT', '/funds/budget', async ({ user, body }) => {
   return budgetFor(year);
 });
 route('DELETE', '/funds/budget', async ({ user, url }) => {
-  needPerm(user, 'pv');
+  needPerm(user, 'budget_edit');
   const year = +url.searchParams.get('year');
   await q(`delete from budget_allocations where year = $1 and gl_code = $2`, [year, url.searchParams.get('gl') || '']);
   return budgetFor(year);
 });
 // Staff fund: each person's contributions for a month, and the whole year
 route('GET', '/funds/staff', async ({ user, url }) => {
-  needPerm(user, 'pv');
+  needPerm(user, 'stafffund_view');
   await needFunds();
   const year = +url.searchParams.get('year') || new Date().getFullYear();
   const staff = await q(`select id, name, designation, section from roster_staff where active order by name`);
@@ -766,7 +795,7 @@ route('GET', '/funds/staff', async ({ user, url }) => {
   return { year, staff: staff.map((s) => ({ ...s, roster: sectionName(s.section), paid: by[s.id] || {} })), config: await fundConfig() };
 });
 route('POST', '/funds/staff', async ({ user, body }) => {
-  needPerm(user, 'pv');
+  needPerm(user, 'stafffund_edit');
   await needFunds();
   const period = String(body.period || '');
   if (!/^\d{4}-\d{2}$/.test(period)) fail(400, 'Choose the month');
@@ -786,9 +815,9 @@ route('POST', '/funds/staff', async ({ user, body }) => {
   return { ok: true };
 });
 // Vouchers saved before the finance tables existed: count them now (only when asked)
-route('GET', '/funds/uncounted', async ({ user }) => { needPerm(user, 'pv'); await needFunds(); return uncountedPvs(); });
+route('GET', '/funds/uncounted', async ({ user }) => { needPerm(user, ANY_FIN); await needFunds(); return uncountedPvs(); });
 route('POST', '/funds/uncounted', async ({ user, body }) => {
-  needPerm(user, 'pv');
+  needPerm(user, ['pv', 'petty_edit', 'budget_edit', 'stafffund_edit']);
   await needFunds();
   const want = new Set(Array.isArray(body.pv_nos) ? body.pv_nos : []);
   const docs = await q(`select key, value from settings where key like 'pvdoc:%'`);
@@ -807,16 +836,16 @@ route('POST', '/funds/uncounted', async ({ user, body }) => {
 // Work anniversaries: every active staff member with a joined date. Photos are small JPEGs kept in the
 // settings table (key 'staffphoto:<staff id>'), so no new tables are needed.
 const PHOTO = 'staffphoto:';
-const canStaffPhoto = (u) => !!u && ['leave_edit', 'settings', 'roster_edit_hca', 'roster_edit_nurses', 'roster_edit_doctors'].some((p) => can(u, p));
+const canStaffPhoto = (u) => can(u, 'anniv_edit');
 route('GET', '/anniversaries', async ({ user }) => {
-  if (!user) fail(401, 'Please sign in');
+  needPerm(user, 'anniv_view');
   const staff = await q(`select id, name, designation, section, to_char(joined_date, 'YYYY-MM-DD') as joined_date
     from roster_staff where active order by name`);
   const photos = new Set((await q(`select key from settings where key like 'staffphoto:%'`)).map((r) => +r.key.slice(PHOTO.length)));
   return { staff: staff.map((s) => ({ ...s, roster: sectionName(s.section), has_photo: photos.has(s.id) })), can_edit_photos: canStaffPhoto(user) };
 });
 route('GET', '/staff-photos', async ({ user }) => {
-  if (!user) fail(401, 'Please sign in');
+  needPerm(user, 'anniv_view');
   const rows = await q(`select key, value from settings where key like 'staffphoto:%'`);
   return Object.fromEntries(rows.map((r) => [r.key.slice(PHOTO.length), r.value]));
 });
