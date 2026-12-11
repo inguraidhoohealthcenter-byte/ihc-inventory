@@ -629,12 +629,18 @@ async function budgetFor(year) {
   const spent = await q(`select gl_code, sum(amount)::float as spent, count(distinct pv_no)::int as vouchers from fund_entries
     where fund = 'budget' and direction = 'out' and extract(year from entry_date) = $1 group by gl_code`, [year]);
   const names = await glNames(), by = new Map();
-  for (const a of alloc) by.set(a.gl_code || '', { gl_code: a.gl_code, allocated: money(a.amount), note: a.note || '', spent: 0, vouchers: 0 });
-  for (const x of spent) { const k = x.gl_code || ''; const o = by.get(k) || { gl_code: x.gl_code, allocated: 0, note: '', spent: 0, vouchers: 0 }; o.spent = money(x.spent); o.vouchers = x.vouchers; by.set(k, o); }
-  const rows = [...by.values()].map((o) => ({ ...o, name: names[o.gl_code] || '', remaining: money(o.allocated - o.spent) }))
-    .sort((a, b) => String(a.gl_code).localeCompare(String(b.gl_code)));
-  const sum = (k) => money(rows.reduce((a, r) => a + r[k], 0));
-  return { year, rows, allocated: sum('allocated'), spent: sum('spent'), remaining: sum('remaining') };
+  for (const a of alloc) by.set(a.gl_code || '', { gl_code: a.gl_code || '', allocated: money(a.amount), has_budget: true, note: a.note || '', spent: 0, vouchers: 0 });
+  for (const x of spent) { const k = x.gl_code || ''; const o = by.get(k) || { gl_code: k, allocated: 0, has_budget: false, note: '', spent: 0, vouchers: 0 }; o.spent = money(x.spent); o.vouchers = x.vouchers; by.set(k, o); }
+  // A general budget (no GL code) also pays for GL codes that have no budget of their own
+  const general = by.get('');
+  if (general && general.has_budget) {
+    general.own_spent = general.spent;
+    for (const o of by.values()) if (o !== general && !o.has_budget) { o.under_general = true; general.spent = money(general.spent + o.spent); }
+  }
+  const rows = [...by.values()].map((o) => ({ ...o, name: o.gl_code ? names[o.gl_code] || '' : 'General budget (no GL code)', remaining: o.under_general ? 0 : money(o.allocated - o.spent) }))
+    .sort((a, b) => (a.gl_code === '' ? -1 : b.gl_code === '' ? 1 : String(a.gl_code).localeCompare(String(b.gl_code))));
+  const allocated = money(alloc.reduce((a, r) => a + r.amount, 0)), total = money(spent.reduce((a, r) => a + r.spent, 0));
+  return { year, rows, allocated, spent: total, remaining: money(allocated - total) };
 }
 // Saved vouchers whose amounts are not in the funds yet (saved before the finance tables existed)
 async function uncountedPvs() {
@@ -676,7 +682,7 @@ route('GET', '/funds/entries', async ({ user, url }) => {
   const rows = await q(`select e.id, e.fund, e.direction, to_char(e.entry_date, 'YYYY-MM-DD') as date, e.amount::float as amount, e.description,
       e.gl_code, e.pv_no, e.staff_id, s.name as staff_name, e.period, u.full_name as created_by, e.created_at
     from fund_entries e left join roster_staff s on s.id = e.staff_id left join users u on u.id = e.created_by
-    where ($1::text is null or e.fund = $1) and e.entry_date between $2::date and $3::date and ($4::text is null or e.gl_code = $4)
+    where ($1::text is null or e.fund = $1) and e.entry_date between $2::date and $3::date and ($4::text is null or coalesce(e.gl_code, '') = (case when $4 = '-' then '' else $4 end))
     order by e.entry_date, e.id`, [fund || null, from, to, gl]);
   const names = await glNames();
   let opening = 0;
@@ -732,9 +738,9 @@ route('GET', '/funds/budget', async ({ user, url }) => {
 route('PUT', '/funds/budget', async ({ user, body }) => {
   needPerm(user, 'pv');
   await needFunds();
-  const year = +body.year, gl = str(body.gl_code, 20), amount = money(body.amount);
+  const year = +body.year, gl = str(body.gl_code, 20) || '', amount = money(body.amount);
   if (!(year >= 2000 && year <= 2100)) fail(400, 'Choose a year');
-  if (!gl) fail(400, 'Choose a GL code');
+  if (gl && !/^\d{3,12}$/.test(gl)) fail(400, 'GL code should be numbers only');
   if (!(amount >= 0)) fail(400, 'Enter the budget amount');
   await q(`insert into budget_allocations(year, gl_code, amount, note, updated_by) values ($1, $2, $3, $4, $5)
     on conflict (year, gl_code) do update set amount = excluded.amount, note = excluded.note, updated_by = excluded.updated_by, updated_at = now()`,
@@ -744,7 +750,7 @@ route('PUT', '/funds/budget', async ({ user, body }) => {
 route('DELETE', '/funds/budget', async ({ user, url }) => {
   needPerm(user, 'pv');
   const year = +url.searchParams.get('year');
-  await q(`delete from budget_allocations where year = $1 and gl_code = $2`, [year, url.searchParams.get('gl')]);
+  await q(`delete from budget_allocations where year = $1 and gl_code = $2`, [year, url.searchParams.get('gl') || '']);
   return budgetFor(year);
 });
 // Staff fund: each person's contributions for a month, and the whole year
