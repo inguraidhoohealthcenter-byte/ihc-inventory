@@ -171,7 +171,7 @@ function need(user, role) {
 }
 
 async function getSettings() {
-  const rows = await q(`select key, value from settings where key not like 'pvdoc:%'`);
+  const rows = await q(`select key, value from settings where key not like 'pvdoc:%' and key not like 'staffphoto:%'`);
   return Object.fromEntries(rows.map((r) => [r.key, r.value]));
 }
 async function warnDays() {
@@ -567,6 +567,38 @@ route('DELETE', '/pv/doc', async ({ user, url }) => {
   if (user.role !== 'admin') fail(403, 'Only an administrator can delete a saved voucher');
   const no = pvNoClean(url.searchParams.get('no'));
   await q(`delete from settings where key = $1`, [PV_DOC + no]);
+  return { ok: true };
+});
+
+// Work anniversaries: every active staff member with a joined date. Photos are small JPEGs kept in the
+// settings table (key 'staffphoto:<staff id>'), so no new tables are needed.
+const PHOTO = 'staffphoto:';
+const canStaffPhoto = (u) => !!u && ['leave_edit', 'settings', 'roster_edit_hca', 'roster_edit_nurses', 'roster_edit_doctors'].some((p) => can(u, p));
+route('GET', '/anniversaries', async ({ user }) => {
+  if (!user) fail(401, 'Please sign in');
+  const staff = await q(`select id, name, designation, section, to_char(joined_date, 'YYYY-MM-DD') as joined_date
+    from roster_staff where active order by name`);
+  const photos = new Set((await q(`select key from settings where key like 'staffphoto:%'`)).map((r) => +r.key.slice(PHOTO.length)));
+  return { staff: staff.map((s) => ({ ...s, roster: sectionName(s.section), has_photo: photos.has(s.id) })), can_edit_photos: canStaffPhoto(user) };
+});
+route('GET', '/staff-photos', async ({ user }) => {
+  if (!user) fail(401, 'Please sign in');
+  const rows = await q(`select key, value from settings where key like 'staffphoto:%'`);
+  return Object.fromEntries(rows.map((r) => [r.key.slice(PHOTO.length), r.value]));
+});
+route('PUT', '/staff-photo/:id', async ({ user, body, params }) => {
+  if (!canStaffPhoto(user)) fail(403, 'You do not have permission to change staff photos');
+  const id = +params.id;
+  if (!(await q1(`select id from roster_staff where id = $1`, [id]))) fail(404, 'Staff member not found');
+  const photo = String(body.photo || '');
+  if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(photo)) fail(400, 'Please choose a photo (JPEG)');
+  if (photo.length > 400000) fail(400, 'This photo is too large');
+  await q(`insert into settings(key, value) values ($1, $2) on conflict (key) do update set value = excluded.value`, [PHOTO + id, photo]);
+  return { ok: true };
+});
+route('DELETE', '/staff-photo/:id', async ({ user, params }) => {
+  if (!canStaffPhoto(user)) fail(403, 'You do not have permission to change staff photos');
+  await q(`delete from settings where key = $1`, [PHOTO + (+params.id)]);
   return { ok: true };
 });
 
