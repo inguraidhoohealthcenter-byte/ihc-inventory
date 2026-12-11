@@ -1020,3 +1020,9 @@ a.list-row:hover { background: var(--hover); text-decoration: none; }
 .access-fin { display: grid; grid-template-columns: minmax(220px, 340px) 1fr; gap: 6px 24px; align-items: start; }
 .access-fin > div .check:first-child { margin-top: 0; }
 @media (max-width: 640px) { .access-fin { grid-template-columns: 1fr; } }
+.seg-pick { display: flex; gap: 18px; flex-wrap: wrap; min-height: 42px; align-items: center; }
+.staff-list tr.st-left td { opacity: .6; }
+.roster-pick { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.roster-pick h3 { font-size: .95rem; margin: 0 0 8px; display: flex; align-items: center; gap: 6px; }
+.roster-pick-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.roster-pick-row select { flex: 1; min-width: 220px; }

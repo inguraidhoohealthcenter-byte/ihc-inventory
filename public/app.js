@@ -84,13 +84,14 @@ const PERM_GROUPS = [
   { name: 'Duty roster', roster: true },
   { name: 'Leave balance', perms: [['leave_view', 'View leave balances'], ['leave_edit', 'Adjust balances, joining dates & leave days per year']] },
   { name: 'Reports & settings', perms: [['reports', 'Reports'], ['settings', 'Settings, departments / units & item categories']] },
+  { name: 'Staff', perms: [['staff_view', 'View staff list'], ['staff_edit', 'Add & edit staff (permanent / temporary, local / foreign, roster)']] },
   { name: 'Work anniversaries', perms: [['anniv_view', 'View anniversaries & make cards'], ['anniv_edit', 'Upload & change staff photos']] },
   { name: 'Finance', wide: true, perms: [['pv', 'Payment vouchers (fill in, download, save, GL codes)'], ['fin_report', 'Finance report (all funds)']],
     rows: [['petty', 'Petty cash'], ['budget', 'Budget'], ['stafffund', 'Staff fund']] },
 ];
 const PERM_SHORT = { stock_view: 'Stock', stock_issue: 'Issue', stock_manage: 'Manage stock', equipment_view: 'Equipment', equipment_log: 'Log equipment', equipment_manage: 'Manage equipment',
   leave_view: 'Leave', leave_edit: 'Edit leave', reports: 'Reports', settings: 'Settings', pv: 'Vouchers',
-  anniv_view: 'Anniversaries', anniv_edit: 'Staff photos', petty_view: 'Petty cash', petty_edit: 'Edit petty cash', budget_view: 'Budget', budget_edit: 'Edit budget',
+  anniv_view: 'Anniversaries', anniv_edit: 'Staff photos', staff_view: 'Staff', staff_edit: 'Edit staff', petty_view: 'Petty cash', petty_edit: 'Edit petty cash', budget_view: 'Budget', budget_edit: 'Edit budget',
   stafffund_view: 'Staff fund', stafffund_edit: 'Edit staff fund', fin_report: 'Finance report' };
 
 async function api(method, path, body) {
@@ -432,6 +433,7 @@ const NAV = [
   ] },
   { group: 'Equipment Management', items: [['assets', 'stethoscope', 'Equipment register', 'equipment_view']] },
   { group: 'Duty Roster', items: [
+    ['staff', 'users', 'Staff', 'staff_view'],
     ['roster/hca', 'calendar-days', 'Health Care Attendants & Drivers', 'roster:hca'],
     ['roster/nurses', 'calendar-days', 'Nurses', 'roster:nurses'],
     ['roster/doctors', 'calendar-days', 'CSO', 'roster:doctors'],
@@ -2175,6 +2177,7 @@ function accessSummary(u, sections) {
   if (ro.length) parts.push('Roster: ' + ro.map((k) => (sections[k] === 'Health Care Attendants & Drivers' ? 'HCA & Drivers' : sections[k]) + (p.has('roster_edit_' + k) ? ' (edit)' : '')).join(', '));
   for (const k of ['leave_edit', 'leave_view']) if (p.has(k)) { parts.push(PERM_SHORT[k]); break; }
   for (const k of ['reports', 'settings']) if (p.has(k)) parts.push(PERM_SHORT[k]);
+  for (const k of ['staff_edit', 'staff_view']) if (p.has(k)) { parts.push(PERM_SHORT[k]); break; }
   for (const k of ['anniv_edit', 'anniv_view']) if (p.has(k)) { parts.push(PERM_SHORT[k]); break; }
   const fin = [p.has('pv') && 'Vouchers', ...['petty', 'budget', 'stafffund'].filter((k) => p.has(k + '_view')).map((k) => PERM_SHORT[k + '_view'] + (p.has(k + '_edit') ? ' (edit)' : '')), p.has('fin_report') && 'Report'].filter(Boolean);
   if (fin.length) parts.push('Finance: ' + fin.join(', '));
@@ -2183,7 +2186,7 @@ function accessSummary(u, sections) {
 
 // Access suggested for a designation: the roster it belongs to, plus everyday stock and equipment use
 function suggestedPerms(sections) {
-  return ['stock_view', 'stock_issue', 'equipment_view', 'equipment_log', 'leave_view', 'anniv_view', ...sections.map((s) => 'roster_view_' + s)];
+  return ['stock_view', 'stock_issue', 'equipment_view', 'equipment_log', 'leave_view', 'anniv_view', 'staff_view', ...sections.map((s) => 'roster_view_' + s)];
 }
 
 function userForm(u, ctx) {
@@ -2227,7 +2230,7 @@ function userForm(u, ctx) {
   adminBox.onchange = syncAdmin; syncAdmin();
   // Editing or managing something needs viewing it; un-ticking "view" also un-ticks what depends on it
   const NEEDS = { stock_issue: 'stock_view', stock_manage: 'stock_view', equipment_log: 'equipment_view', equipment_manage: 'equipment_view', leave_edit: 'leave_view',
-    anniv_edit: 'anniv_view', petty_edit: 'petty_view', budget_edit: 'budget_view', stafffund_edit: 'stafffund_view',
+    anniv_edit: 'anniv_view', staff_edit: 'staff_view', petty_edit: 'petty_view', budget_edit: 'budget_view', stafffund_edit: 'stafffund_view',
     ...Object.fromEntries(Object.keys(sections).map((k) => ['roster_edit_' + k, 'roster_view_' + k])) };
   boxes.forEach((b) => b.addEventListener('change', () => {
     const k = b.dataset.perm;
@@ -3459,6 +3462,93 @@ async function leaveDetail(id, date, canEdit) {
   }); };
 }
 
+// ----- Staff: one list for everyone; Permanent / Temporary and Local / Foreign -----
+const EMP = { permanent: 'Permanent', temporary: 'Temporary' };
+const staffTypeBadges = (s) => html`<span class="badge ${s.employment === 'temporary' ? 'warn' : 'ok'}">${EMP[s.employment] || 'Permanent'}</span> <span class="badge ${s.foreign_worker ? 'info' : ''}">${s.foreign_worker ? 'Foreign' : 'Local'}</span>`;
+const serviceYears = (joined) => {
+  if (!joined) return '';
+  const [y, m, d] = joined.split('-').map(Number), [ty, tm, td] = today().split('-').map(Number);
+  let yrs = ty - y, mos = tm - m;
+  if (td < d) mos--;
+  if (mos < 0) { yrs--; mos += 12; }
+  if (yrs < 0) return 'Starts ' + fmtDate(joined);
+  return [yrs && `${yrs} yr${yrs === 1 ? '' : 's'}`, mos && `${mos} mo`].filter(Boolean).join(' ') || 'Under a month';
+};
+function staffForm(s, d, preset = {}) {
+  const isNew = !s?.id;
+  s = { section: 'other', employment: 'permanent', active: true, ...preset, ...(s || {}) };
+  const des = [...new Set(d.staff.map((x) => x.designation))].sort();
+  const lockRoster = !isNew && s.has_duty && s.section !== 'other';
+  const m = modal(isNew ? 'Add staff member' : `Edit ${s.name}`, html`<form class="form-grid">
+    <div><label>Name *</label><input name="name" required maxlength="120" value="${s.name || ''}"></div>
+    <div><label>Designation *</label><input name="designation" required maxlength="120" list="stDes" value="${s.designation || ''}" placeholder="e.g. Registered Nurse"><datalist id="stDes">${des.map((x) => html`<option value="${x}">`)}</datalist></div>
+    <div><label>Duty roster</label><select name="section" ${lockRoster ? raw('disabled') : ''}>${Object.entries(d.sections).map(([k, l]) => html`<option value="${k}" ${k === s.section ? raw('selected') : ''}>${l}</option>`)}</select>
+      ${lockRoster ? html`<div class="field-hint">Already has duty on this roster, so it stays here (past rosters are kept).</div>` : ''}</div>
+    <div><label>Joined on</label><input type="date" name="joined_date" value="${s.joined_date || ''}"><div class="field-hint">Used for leave years and work anniversaries.</div></div>
+    <div><label>Employment</label><div class="seg-pick">${Object.entries(EMP).map(([k, l]) => html`<label class="check"><input type="radio" name="employment" value="${k}" ${s.employment === k ? raw('checked') : ''}> ${l}</label>`)}</div>
+      <div class="field-hint">Temporary staff are not in Leave balance or Staff fund.</div></div>
+    <div><label>Local / foreign</label><div class="seg-pick"><label class="check"><input type="radio" name="foreign_worker" value="" ${!s.foreign_worker ? raw('checked') : ''}> Local</label><label class="check"><input type="radio" name="foreign_worker" value="1" ${s.foreign_worker ? raw('checked') : ''}> Foreign</label></div>
+      <div class="field-hint">Foreign workers get 1 day off a week in roster Auto-fill.</div></div>
+    ${isNew ? '' : html`<div class="full"><label class="check"><input type="checkbox" name="active" ${s.active ? raw('checked') : ''}> Currently working here</label><div class="field-hint">Untick when someone leaves. Their past rosters, leave and payments are kept.</div></div>`}
+  </form>`, { foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">${isNew ? 'Add' : 'Save'}</button>` });
+  const f = $('form', m.el);
+  $('[data-a=c]', m.el).onclick = m.close;
+  return new Promise((resolve) => {
+    $('[data-a=c]', m.el).onclick = () => { m.close(); resolve(null); };
+    $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
+      if (!f.reportValidity()) return;
+      const body = { name: f.name.value, designation: f.designation.value, section: lockRoster ? s.section : f.section.value, joined_date: f.joined_date.value,
+        employment: f.employment.value, foreign_worker: f.foreign_worker.value === '1', active: isNew ? true : f.active.checked };
+      const r = isNew ? await POST('/staff', body) : await PUT('/staff/' + s.id, body);
+      m.close(); toast(isNew ? `${body.name} added` : 'Saved', 'ok'); resolve({ ...body, id: isNew ? r.id : s.id });
+    });
+  });
+}
+PAGES.staff = async (view, { query }) => {
+  const d = await GET('/staff');
+  let q = query.get('q') || '', roster = query.get('roster') || '', emp = query.get('emp') || '', nat = query.get('nat') || '', showOld = query.get('old') === '1';
+  const cur = d.staff.filter((s) => s.active);
+  const count = (fn) => cur.filter(fn).length;
+  const draw = () => {
+    const term = q.trim().toLowerCase();
+    const list = d.staff.filter((s) => (showOld || s.active) && (!roster || s.section === roster) && (!emp || s.employment === emp)
+      && (!nat || (nat === 'foreign') === !!s.foreign_worker) && (!term || [s.name, s.designation, s.roster].join(' ').toLowerCase().includes(term)));
+    view.innerHTML = html`<div class="page-head"><div><h1>Staff</h1><div class="muted small">Everyone at the health centre, on a duty roster or not. Rosters, Leave balance, Staff fund and Work anniversaries use this list.</div></div>
+      <div class="spacer"></div><div class="btn-row">${d.can_edit ? html`<button class="btn primary" id="stAdd">${icon('plus')} Add staff</button>` : ''}<button class="btn" id="stXls">${icon('file-spreadsheet')} Excel</button></div></div>
+      ${d.ready ? '' : html`<div class="rule-warn" style="margin-bottom:14px">Permanent / Temporary is not switched on in the database yet, so everyone shows as Permanent.</div>`}
+      <div class="fin-cards">
+        <div class="fin-card"><span class="muted small">Staff working now</span><b>${cur.length}</b></div>
+        <div class="fin-card"><span class="muted small">Permanent</span><b>${count((s) => s.employment !== 'temporary')}</b></div>
+        <div class="fin-card"><span class="muted small">Temporary</span><b>${count((s) => s.employment === 'temporary')}</b></div>
+        <div class="fin-card"><span class="muted small">Local / Foreign</span><b>${count((s) => !s.foreign_worker)} / ${count((s) => s.foreign_worker)}</b></div>
+      </div>
+      <div class="panel"><div class="panel-body no-print"><div class="filters">
+        <div><label>Search</label><input type="search" id="stQ" value="${q}" placeholder="Name or designation…"></div>
+        <div><label>Roster</label><select id="stR"><option value="">All</option>${Object.entries(d.sections).map(([k, l]) => html`<option value="${k}" ${k === roster ? raw('selected') : ''}>${l}</option>`)}</select></div>
+        <div><label>Employment</label><select id="stE"><option value="">All</option>${Object.entries(EMP).map(([k, l]) => html`<option value="${k}" ${k === emp ? raw('selected') : ''}>${l}</option>`)}</select></div>
+        <div><label>Local / foreign</label><select id="stN"><option value="">All</option><option value="local" ${nat === 'local' ? raw('selected') : ''}>Local</option><option value="foreign" ${nat === 'foreign' ? raw('selected') : ''}>Foreign</option></select></div>
+        <div style="align-self:end"><label class="check"><input type="checkbox" id="stOld" ${showOld ? raw('checked') : ''}> Show staff who left</label></div>
+      </div></div>
+      <div class="table-wrap"><table class="staff-list"><thead><tr><th>Name</th><th>Duty roster</th><th>Type</th><th>Joined</th><th>Service</th><th></th></tr></thead><tbody>
+      ${list.length ? list.map((s) => html`<tr class="${d.can_edit ? 'clickable' : ''} ${s.active ? '' : 'st-left'}" data-id="${s.id}"><td><b>${s.name}</b><div class="muted small">${s.designation}</div></td>
+        <td>${s.roster}</td><td>${staffTypeBadges(s)}</td><td>${s.joined_date ? fmtDate(s.joined_date) : html`<span class="muted">—</span>`}</td><td>${serviceYears(s.joined_date)}</td>
+        <td>${s.active ? '' : html`<span class="badge">Left</span>`}</td></tr>`) : html`<tr><td colspan="6" class="empty">No staff match.</td></tr>`}
+      </tbody></table></div><div class="panel-foot muted small">${list.length} shown</div></div>`.s;
+    const keep = () => { const qs = new URLSearchParams(); if (q) qs.set('q', q); if (roster) qs.set('roster', roster); if (emp) qs.set('emp', emp); if (nat) qs.set('nat', nat); if (showOld) qs.set('old', '1'); history.replaceState(null, '', '#/staff' + (qs.toString() ? '?' + qs : '')); };
+    $('#stQ', view).oninput = (e) => { q = e.target.value; keep(); const pos = e.target.selectionStart; draw(); const i = $('#stQ', view); i.focus(); i.setSelectionRange(pos, pos); };
+    $('#stR', view).onchange = (e) => { roster = e.target.value; keep(); draw(); };
+    $('#stE', view).onchange = (e) => { emp = e.target.value; keep(); draw(); };
+    $('#stN', view).onchange = (e) => { nat = e.target.value; keep(); draw(); };
+    $('#stOld', view).onchange = (e) => { showOld = e.target.checked; keep(); draw(); };
+    $('#stAdd', view)?.addEventListener('click', async () => { if (await staffForm(null, d, roster ? { section: roster } : {})) route(); });
+    if (d.can_edit) $$('tr[data-id]', view).forEach((tr) => tr.onclick = async () => { if (await staffForm(d.staff.find((x) => x.id === +tr.dataset.id), d)) route(); });
+    $('#stXls', view).onclick = () => downloadXLSX(`ihc-staff-${today()}.xlsx`, ['Name', 'Designation', 'Duty roster', 'Employment', 'Local / Foreign', 'Joined', 'Service', 'Status'],
+      list.map((s) => [s.name, s.designation, s.roster, EMP[s.employment] || 'Permanent', s.foreign_worker ? 'Foreign' : 'Local', s.joined_date || '', serviceYears(s.joined_date), s.active ? 'Working' : 'Left']),
+      { title: 'Staff — Inguraidhoo Health Center', subtitle: `As of ${fmtDate(today())}`, sheet: 'Staff', text: ['Joined'] });
+  };
+  draw();
+};
+
 // Add or change a staff member who is not on a duty roster (kept only for the leave balance)
 function otherStaffForm(s) {
   const isNew = !s;
@@ -3493,10 +3583,26 @@ function rosterStaffModal(section, d) {
     <td>${s.id ? html`<label class="check"><input type="checkbox" name="active" ${s.active ? raw('checked') : ''}> On roster</label>` : ''}</td>
     <td><button class="btn small ${s.id ? '' : 'primary'}" data-save>${s.id ? 'Save' : 'Add'}</button></td></tr>`;
   const m = modal(`Staff list — ${ROSTERS[section]}`, html`
-    <p class="small muted">People are grouped by designation, in the order shown (lower numbers first). Untick “On roster” when someone leaves — past rosters keep their name. Tick “Foreign” for foreign workers (1 day off a week in Auto-fill); unticked = local.</p>
+    <p class="small muted">People are grouped by designation, in the order shown (lower numbers first). Untick “On roster” when someone leaves — past rosters keep their name. Tick “Foreign” for foreign workers (1 day off a week in Auto-fill); unticked = local. Permanent / temporary and joining dates are set on the Staff page.</p>
     <datalist id="rdes">${des.map((x) => html`<option value="${x}">`)}${['Health Care Attendants', 'Drivers', 'Clinical Nurse', 'Registered Nurses', 'Enrolled Nurse', 'Medical Officer', 'General Practitioner'].filter((x) => !des.includes(x)).map((x) => html`<option value="${x}">`)}</datalist>
     <div class="table-wrap"><table class="staff-edit"><thead><tr><th>Designation</th><th>Name</th><th>Order</th><th>Worker</th><th></th><th></th></tr></thead>
-    <tbody>${d.staff.map(row)}${row({ designation: des[des.length - 1] || '' })}</tbody></table></div>`, { wide: true, foot: html`<button class="btn primary" data-a="done">Done</button>` });
+    <tbody>${d.staff.map(row)}</tbody></table></div>
+    <div class="roster-pick"><h3>${icon('user-plus')} Add to this roster</h3>
+      ${d.pickable?.length ? html`<div class="roster-pick-row"><select id="rpPick"><option value="">— Choose from the staff list —</option>${d.pickable.map((p) => html`<option value="${p.id}">${p.name} — ${p.designation}${p.foreign_worker ? ' (foreign)' : ''}</option>`)}</select>
+        <input id="rpOrder" type="number" placeholder="Order (auto)" style="width:130px"><button class="btn primary" id="rpAdd">Add</button></div>`
+        : html`<p class="small muted">Everyone on the staff list is already on a roster.</p>`}
+      <p class="small muted">The list shows staff not on any duty roster. ${can('staff_edit') ? html`New person? <a href="#" id="rpNew">Add them to the staff list</a>.` : 'New people are added on the Staff page.'}</p></div>`,
+  { wide: true, foot: html`<button class="btn primary" data-a="done">Done</button>` });
+  $('#rpAdd', m.el)?.addEventListener('click', (e) => busy(e.target, async () => {
+    const id = $('#rpPick', m.el).value; if (!id) throw new Error('Choose a staff member');
+    await POST(`/roster/${section}/staff/pick`, { staff_id: +id, sort_order: $('#rpOrder', m.el).value });
+    toast(`${$('#rpPick', m.el).selectedOptions[0].textContent.split(' — ')[0]} added to the roster`, 'ok'); m.close(); route();
+  }));
+  $('#rpNew', m.el)?.addEventListener('click', async (e) => {
+    e.preventDefault();
+    const sd = await GET('/staff');
+    if (await staffForm(null, sd, { section })) { m.close(); route(); }
+  });
   let changed = false;
   $$('[data-save]', m.el).forEach((b) => b.onclick = (e) => busy(e.target, async () => {
     const tr = b.closest('tr');
