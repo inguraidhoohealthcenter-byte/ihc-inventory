@@ -1016,3 +1016,7 @@ a.list-row:hover { background: var(--hover); text-decoration: none; }
 .fin-year td.fin-paid { background: rgba(16,185,129,.12); color: #047857; font-weight: 600; }
 .fin-budget tr.fin-sub td:first-child { padding-left: 22px; }
 .fin-budget tr.fin-sub td { background: var(--bg-soft, rgba(0,0,0,.015)); }
+.access-grid fieldset.access-wide { grid-column: 1 / -1; }
+.access-fin { display: grid; grid-template-columns: minmax(220px, 340px) 1fr; gap: 6px 24px; align-items: start; }
+.access-fin > div .check:first-child { margin-top: 0; }
+@media (max-width: 640px) { .access-fin { grid-template-columns: 1fr; } }

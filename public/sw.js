@@ -5,7 +5,7 @@
 //    is used only when there is no connection (or the connection is too slow to answer).
 //  - Nothing is ever saved offline: changes (POST / PUT / DELETE) need a connection.
 //  - Signing out deletes the saved data from the device (see clearOfflineData in app.js).
-const SHELL = 'ihc-shell-v12';
+const SHELL = 'ihc-shell-v13';
 const DATA = 'ihc-data-v1';
 const SHELL_FILES = ['/', '/index.html', '/app.js', '/styles.css', '/icons.js', '/xlsx.js', '/roster-export.js',
   '/manifest.webmanifest', '/fonts/inter-latin-var.woff2', '/fonts/faruma-pv.woff2', '/img/ihc-logo.png', '/img/logos.jpg', '/img/emblem.jpg',

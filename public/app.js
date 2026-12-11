@@ -84,10 +84,14 @@ const PERM_GROUPS = [
   { name: 'Duty roster', roster: true },
   { name: 'Leave balance', perms: [['leave_view', 'View leave balances'], ['leave_edit', 'Adjust balances, joining dates & leave days per year']] },
   { name: 'Reports & settings', perms: [['reports', 'Reports'], ['settings', 'Settings, departments / units & item categories']] },
-  { name: 'Finance', perms: [['pv', 'Payment vouchers (fill in, download, GL codes)']] },
+  { name: 'Work anniversaries', perms: [['anniv_view', 'View anniversaries & make cards'], ['anniv_edit', 'Upload & change staff photos']] },
+  { name: 'Finance', wide: true, perms: [['pv', 'Payment vouchers (fill in, download, save, GL codes)'], ['fin_report', 'Finance report (all funds)']],
+    rows: [['petty', 'Petty cash'], ['budget', 'Budget'], ['stafffund', 'Staff fund']] },
 ];
 const PERM_SHORT = { stock_view: 'Stock', stock_issue: 'Issue', stock_manage: 'Manage stock', equipment_view: 'Equipment', equipment_log: 'Log equipment', equipment_manage: 'Manage equipment',
-  leave_view: 'Leave', leave_edit: 'Edit leave', reports: 'Reports', settings: 'Settings', pv: 'Vouchers' };
+  leave_view: 'Leave', leave_edit: 'Edit leave', reports: 'Reports', settings: 'Settings', pv: 'Vouchers',
+  anniv_view: 'Anniversaries', anniv_edit: 'Staff photos', petty_view: 'Petty cash', petty_edit: 'Edit petty cash', budget_view: 'Budget', budget_edit: 'Edit budget',
+  stafffund_view: 'Staff fund', stafffund_edit: 'Edit staff fund', fin_report: 'Finance report' };
 
 async function api(method, path, body) {
   const res = await fetch('/api' + path, {
@@ -432,15 +436,15 @@ const NAV = [
     ['roster/nurses', 'calendar-days', 'Nurses', 'roster:nurses'],
     ['roster/doctors', 'calendar-days', 'CSO', 'roster:doctors'],
     ['leave', 'plane', 'Leave balance', 'leave_view'],
-    ['anniversaries', 'party-popper', 'Work anniversaries', null],
+    ['anniversaries', 'party-popper', 'Work anniversaries', 'anniv_view'],
   ] },
   { group: 'Reports', items: [['reports', 'chart-column', 'Reports & analytics', 'reports']] },
   { group: 'Finance', items: [
     ['pv', 'receipt', 'Payment vouchers', 'pv'],
-    ['petty', 'wallet', 'Petty cash', 'pv'],
-    ['budget', 'landmark', 'Budget', 'pv'],
-    ['stafffund', 'piggy-bank', 'Staff fund', 'pv'],
-    ['finreport', 'file-bar-chart', 'Finance report', 'pv'],
+    ['petty', 'wallet', 'Petty cash', 'petty_view'],
+    ['budget', 'landmark', 'Budget', 'budget_view'],
+    ['stafffund', 'piggy-bank', 'Staff fund', 'stafffund_view'],
+    ['finreport', 'file-bar-chart', 'Finance report', 'fin_report'],
   ] },
   { group: 'Administration', items: [
     ['suppliers', 'truck', 'Suppliers', 'stock_view'],
@@ -1615,6 +1619,15 @@ function wireUncounted(view, list, reload) {
   });
 }
 const yearStart = () => today().slice(0, 4) + '-01-01';
+// View-only access to a fund: take away the buttons that change it (the server checks too)
+function finReadOnly(view, perm) {
+  if (can(perm)) return;
+  $$('[data-io], #budAdd, #budGl, [data-gl-edit], #sfAll, #sfSave, #sfMonthly, #finLow', view).forEach((x) => x.remove());
+  if (!['pv', 'petty_edit', 'budget_edit', 'stafffund_edit'].some(can)) $('#finCount', view)?.remove();
+  $$('.sf-amt, #sfDate', view).forEach((x) => { x.disabled = true; });
+  $$('tr[data-entry]', view).forEach((tr) => { tr.onclick = null; tr.classList.remove('clickable'); });
+  $('.page-head h1', view)?.insertAdjacentHTML('beforeend', ' <span class="badge">View only</span>');
+}
 
 // One page for petty cash and the staff fund ledgers (money in / out / running balance)
 async function fundPage(view, query, fund) {
@@ -1649,6 +1662,7 @@ PAGES.petty = async (view, { query }) => {
     $('[data-a=c]', m.el).onclick = m.close;
     $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => { await PUT('/funds/config', { petty_low: $('[name=petty_low]', m.el).value || 0 }); m.close(); route(); });
   };
+  finReadOnly(view, 'petty_edit');
 };
 const finDates = (from, to) => html`<span class="fin-dates"><input type="date" id="finFrom" value="${from}"><span class="muted">to</span><input type="date" id="finTo" value="${to}"></span>`;
 function wireFund(view, fund, d, from, to, reload, staff = null) {
@@ -1722,6 +1736,7 @@ PAGES.budget = async (view, { query }) => {
   $('#budXls', view).onclick = () => downloadXLSX(`ihc-budget-${year}.xlsx`, ['GL code', 'GL name', 'Budget', 'Spent', 'Remaining', 'Used %', 'Vouchers', 'Note'],
     b.rows.map((r) => [r.gl_code || 'General', r.name, r.has_budget ? r.allocated : '', r.spent, r.under_general ? '' : r.remaining, r.allocated ? Math.round((r.spent / r.allocated) * 1000) / 10 : '', r.vouchers, r.note]),
     { title: `Budget ${year} — by GL code`, subtitle: `Budget ${fmtMoney(b.allocated)} · spent ${fmtMoney(b.spent)} · remaining ${fmtMoney(b.remaining)}`, sheet: `Budget ${year}`, totals: ['Budget', 'Spent', 'Remaining', 'Vouchers'], text: ['GL code'] });
+  finReadOnly(view, 'budget_edit');
 };
 
 PAGES.stafffund = async (view, { query }) => {
@@ -1775,6 +1790,7 @@ PAGES.stafffund = async (view, { query }) => {
   $('#sfYearXls', view).onclick = () => downloadXLSX(`ihc-staff-fund-contributions-${year}.xlsx`, ['Staff', 'Designation', ...months.map(monthLabel), 'Total'],
     st.staff.map((s) => [s.name, s.designation, ...months.map((m) => s.paid[m] || ''), Object.values(s.paid).reduce((a, x) => a + x, 0)]),
     { title: `Staff fund contributions — ${year}`, subtitle: monthly ? `Monthly contribution ${fmtMoney(monthly)}` : '', sheet: `Contributions ${year}`, totals: [...months.map(monthLabel), 'Total'] });
+  finReadOnly(view, 'stafffund_edit');
 };
 
 PAGES.finreport = async (view, { query }) => {
@@ -1830,6 +1846,7 @@ PAGES.finreport = async (view, { query }) => {
   const dash = PAGES.dashboard;
   PAGES.dashboard = async (view, ctx) => {
     await dash(view, ctx);
+    if (!can('anniv_view')) return;
     try {
       const [lib, data] = await Promise.all([loadAnniv(), GET('/anniversaries')]);
       const t = today();
@@ -2158,12 +2175,15 @@ function accessSummary(u, sections) {
   if (ro.length) parts.push('Roster: ' + ro.map((k) => (sections[k] === 'Health Care Attendants & Drivers' ? 'HCA & Drivers' : sections[k]) + (p.has('roster_edit_' + k) ? ' (edit)' : '')).join(', '));
   for (const k of ['leave_edit', 'leave_view']) if (p.has(k)) { parts.push(PERM_SHORT[k]); break; }
   for (const k of ['reports', 'settings']) if (p.has(k)) parts.push(PERM_SHORT[k]);
+  for (const k of ['anniv_edit', 'anniv_view']) if (p.has(k)) { parts.push(PERM_SHORT[k]); break; }
+  const fin = [p.has('pv') && 'Vouchers', ...['petty', 'budget', 'stafffund'].filter((k) => p.has(k + '_view')).map((k) => PERM_SHORT[k + '_view'] + (p.has(k + '_edit') ? ' (edit)' : '')), p.has('fin_report') && 'Report'].filter(Boolean);
+  if (fin.length) parts.push('Finance: ' + fin.join(', '));
   return parts.length ? parts.join(' · ') : html`<span class="muted">No access yet</span>`;
 }
 
 // Access suggested for a designation: the roster it belongs to, plus everyday stock and equipment use
 function suggestedPerms(sections) {
-  return ['stock_view', 'stock_issue', 'equipment_view', 'equipment_log', 'leave_view', ...sections.map((s) => 'roster_view_' + s)];
+  return ['stock_view', 'stock_issue', 'equipment_view', 'equipment_log', 'leave_view', 'anniv_view', ...sections.map((s) => 'roster_view_' + s)];
 }
 
 function userForm(u, ctx) {
@@ -2186,10 +2206,13 @@ function userForm(u, ctx) {
         <button type="button" class="btn small" data-q="all">Select all</button><button type="button" class="btn small" data-q="view">View only</button><button type="button" class="btn small" data-q="none">Clear</button></div>
       <label class="check access-admin"><input type="checkbox" name="is_admin" ${u.is_admin ? raw('checked') : ''}> <span><strong>Administrator</strong> — full access to everything, including staff accounts and deleting items</span></label>
       <div class="access-grid" id="permGrid">
-        ${PERM_GROUPS.map((g) => html`<fieldset><legend>${g.name}</legend>
+        ${PERM_GROUPS.map((g) => html`<fieldset class="${g.wide ? 'access-wide' : ''}"><legend>${g.name}</legend>
           ${g.roster ? html`<table class="access-roster"><thead><tr><th></th><th>View</th><th>Edit</th></tr></thead><tbody>
             ${Object.entries(sections).map(([k, n]) => html`<tr><td>${n}</td><td><input type="checkbox" data-perm="roster_view_${k}" aria-label="View ${n} roster" ${ck('roster_view_' + k)}></td><td><input type="checkbox" data-perm="roster_edit_${k}" aria-label="Edit ${n} roster" ${ck('roster_edit_' + k)}></td></tr>`)}
           </tbody></table>`
+          : g.rows ? html`<div class="access-fin"><table class="access-roster"><thead><tr><th></th><th>View</th><th>Edit</th></tr></thead><tbody>
+            ${g.rows.map(([k, n]) => html`<tr><td>${n}</td><td><input type="checkbox" data-perm="${k}_view" aria-label="View ${n}" ${ck(k + '_view')}></td><td><input type="checkbox" data-perm="${k}_edit" aria-label="Edit ${n}" ${ck(k + '_edit')}></td></tr>`)}
+          </tbody></table><div>${g.perms.map(([k, l]) => html`<label class="check"><input type="checkbox" data-perm="${k}" ${ck(k)}> ${l}</label>`)}</div></div>`
           : g.perms.map(([k, l]) => html`<label class="check"><input type="checkbox" data-perm="${k}" ${ck(k)}> ${l}</label>`)}
         </fieldset>`)}
       </div>
@@ -2204,6 +2227,7 @@ function userForm(u, ctx) {
   adminBox.onchange = syncAdmin; syncAdmin();
   // Editing or managing something needs viewing it; un-ticking "view" also un-ticks what depends on it
   const NEEDS = { stock_issue: 'stock_view', stock_manage: 'stock_view', equipment_log: 'equipment_view', equipment_manage: 'equipment_view', leave_edit: 'leave_view',
+    anniv_edit: 'anniv_view', petty_edit: 'petty_view', budget_edit: 'budget_view', stafffund_edit: 'stafffund_view',
     ...Object.fromEntries(Object.keys(sections).map((k) => ['roster_edit_' + k, 'roster_view_' + k])) };
   boxes.forEach((b) => b.addEventListener('change', () => {
     const k = b.dataset.perm;
@@ -2213,7 +2237,7 @@ function userForm(u, ctx) {
   $$('[data-q]', m.el).forEach((btn) => btn.onclick = () => {
     const q = btn.dataset.q;
     adminBox.checked = false; syncAdmin();
-    boxes.forEach((b) => { b.checked = q === 'all' || (q === 'view' && (/_view(_|$)/.test(b.dataset.perm) || b.dataset.perm === 'reports')); });
+    boxes.forEach((b) => { b.checked = q === 'all' || (q === 'view' && (/_view(_|$)/.test(b.dataset.perm) || ['reports', 'fin_report'].includes(b.dataset.perm))); });
   });
   // New account whose designation matches one on a duty roster: tick suggested access (only while nothing is ticked yet)
   const dz = f.elements.designation;
