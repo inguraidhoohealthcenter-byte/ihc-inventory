@@ -1014,3 +1014,5 @@ a.list-row:hover { background: var(--hover); text-decoration: none; }
 .fin-save { display: flex; gap: 12px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
 .fin-year td, .fin-year th { padding-left: 6px; padding-right: 6px; font-size: .82rem; }
 .fin-year td.fin-paid { background: rgba(16,185,129,.12); color: #047857; font-weight: 600; }
+.fin-budget tr.fin-sub td:first-child { padding-left: 22px; }
+.fin-budget tr.fin-sub td { background: var(--bg-soft, rgba(0,0,0,.015)); }

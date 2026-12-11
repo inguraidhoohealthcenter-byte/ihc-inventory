@@ -1520,9 +1520,33 @@ PAGES.suppliers = async (view) => {
 const FUND_NAME = { petty: 'Petty cash', budget: 'Budget', staff: 'Staff fund' };
 const thisYear = () => +today().slice(0, 4);
 const monthLabel = (ym) => new Date(ym + '-01T00:00:00Z').toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
-let glCache = null;
-const glList = async () => (glCache ||= (await GET('/pv/config')).gl_codes || []);
-const glOptions = (list, sel, blank = 'No GL code') => html`<option value="">${blank}</option>${list.map((g) => (typeof g === 'string' ? { code: g, name: '' } : g)).map((g) => html`<option value="${g.code}" ${g.code === sel ? raw('selected') : ''}>${g.code}${g.name ? ' — ' + g.name : ''}</option>`)}`;
+const glList = async () => (await GET('/pv/config')).gl_codes || [];
+const glOptions = (list, sel, blank = 'No GL code', add = false) => html`<option value="">${blank}</option>${list.map((g) => (typeof g === 'string' ? { code: g, name: '' } : g)).map((g) => html`<option value="${g.code}" ${g.code === sel ? raw('selected') : ''}>${g.code}${g.name ? ' — ' + g.name : ''}</option>`)}${add ? html`<option value="__add">+ Add new GL code…</option>` : ''}`;
+// Add a GL code to the payment voucher list (the same list the voucher uses)
+const addGlCode = () => new Promise((resolve) => {
+  const m = modal('Add GL code', html`<form class="form-grid"><div class="full"><label>New GL code</label><input name="gl" inputmode="numeric" pattern="[0-9]{3,12}" required placeholder="e.g. 222010"><div class="muted small" style="margin-top:4px">Numbers only. It will also show in the payment voucher GL code list.</div></div></form>`,
+    { foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Add</button>` });
+  $('[data-a=c]', m.el).onclick = () => { m.close(); resolve(null); };
+  $('form', m.el).onsubmit = (e) => { e.preventDefault(); $('[data-a=s]', m.el).click(); };
+  $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
+    const f = $('form', m.el); if (!f.reportValidity()) return;
+    const code = f.gl.value.trim(), cfg = await GET('/pv/config');
+    if (!cfg.gl_codes.includes(code)) await PUT('/pv/config', { gl_codes: [...cfg.gl_codes, code] });
+    m.close(); toast(`GL code ${code} added`, 'ok'); resolve(code);
+  });
+});
+// A GL select with "+ Add new GL code…": adds it and selects it
+const wireGlAdd = (sel) => {
+  if (!sel) return;
+  let last = sel.value;
+  sel.addEventListener('change', async () => {
+    if (sel.value !== '__add') { last = sel.value; return; }
+    const code = await addGlCode();
+    if (!code) { sel.value = last; return; }
+    if (![...sel.options].some((o) => o.value === code)) { const o = document.createElement('option'); o.value = o.textContent = code; sel.insertBefore(o, sel.querySelector('option[value="__add"]')); }
+    sel.value = last = code;
+  });
+};
 const finSetupMissing = (e) => /not set up yet/.test(e?.message || '');
 const finSetupNote = () => html`<div class="panel"><div class="panel-body"><b>Finance is almost ready.</b> The finance tables still need to be added to the database (run <code>supabase/funds.sql</code> once in Supabase). Payment vouchers keep working meanwhile.</div></div>`;
 
@@ -1536,11 +1560,12 @@ async function fundEntryForm({ fund, direction, entry = null, staff = null }, on
     <div><label>Date *</label><input name="date" type="date" required value="${e.date}"></div>
     <div><label>Amount (MVR) *</label><input name="amount" type="number" step="0.01" min="0.01" required value="${e.amount}"></div>
     <div class="full"><label>Description</label><input name="description" maxlength="300" value="${e.description || ''}" placeholder="${dir === 'in' ? (fund === 'petty' ? 'e.g. Petty cash received from MOH' : 'e.g. Donation, fundraising') : 'e.g. Tea and refreshments for staff meeting'}"></div>
-    ${dir === 'out' ? html`<div class="full"><label>GL code</label><select name="gl_code">${glOptions(gls, e.gl_code)}</select></div>` : ''}
+    ${dir === 'out' ? html`<div class="full"><label>GL code</label><select name="gl_code">${glOptions(gls, e.gl_code, 'No GL code', true)}</select></div>` : ''}
     ${fund === 'staff' && dir === 'in' && staff ? html`<div><label>From staff member</label><select name="staff_id"><option value="">— Not a staff contribution —</option>${staff.map((x) => html`<option value="${x.id}" ${String(x.id) === String(e.staff_id) ? raw('selected') : ''}>${x.name}</option>`)}</select></div>
       <div><label>For month</label><input name="period" type="month" value="${e.period || today().slice(0, 7)}"></div>` : ''}
   </form>`, { foot: html`${entry ? html`<button class="btn danger" data-a="del" style="margin-right:auto">${icon('trash-2')} Delete</button>` : ''}<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
   $('[data-a=c]', m.el).onclick = m.close;
+  wireGlAdd($('select[name=gl_code]', m.el));
   $('[data-a=s]', m.el).onclick = (ev) => busy(ev.target, async () => {
     const f = $('form', m.el); if (!f.reportValidity()) return;
     const body = { ...formData(f), fund, direction: dir };
@@ -1641,9 +1666,9 @@ PAGES.budget = async (view, { query }) => {
   catch (e) { if (finSetupMissing(e)) { view.innerHTML = html`<div class="page-head"><h1>Budget</h1></div>${finSetupNote()}`.s; return; } throw e; }
   const pct = (r) => (r.allocated > 0 ? Math.round((r.spent / r.allocated) * 100) : r.spent > 0 ? 100 : 0);
   const years = [...new Set([thisYear() - 2, thisYear() - 1, thisYear(), thisYear() + 1, year])].sort();
-  view.innerHTML = html`<div class="page-head"><div><h1>Budget ${year}</h1><div class="muted small">Budget for each GL code. Budget payment vouchers are taken off their GL code automatically.</div></div><span class="spacer"></span>
+  view.innerHTML = html`<div class="page-head"><div><h1>Budget ${year}</h1><div class="muted small">Set a general budget, a budget for each GL code, or both. Budget payment vouchers are taken off automatically.</div></div><span class="spacer"></span>
       <select id="budYear" style="width:auto">${years.map((y) => html`<option ${y === year ? raw('selected') : ''}>${y}</option>`)}</select>
-      <button class="btn primary" id="budAdd">${icon('plus')} Set budget for a GL code</button></div>
+      <button class="btn" id="budGl">${icon('plus')} Add GL code</button><button class="btn primary" id="budAdd">${icon('plus')} Set budget</button></div>
     <div class="fin-cards">
       <div class="fin-card"><span>Budget ${year}</span><b>${fmtMoney(b.allocated)}</b></div>
       <div class="fin-card"><span>Spent</span><b class="fin-out">${fmtMoney(b.spent)}</b><small>${b.allocated ? Math.round((b.spent / b.allocated) * 100) + '% used' : ''}</small></div>
@@ -1652,43 +1677,50 @@ PAGES.budget = async (view, { query }) => {
     ${uncountedNote(sum.uncounted.filter((x) => /budget/i.test(x.type)))}
     <div class="panel"><div class="panel-head"><h2>${icon('landmark')} By GL code</h2><span class="spacer"></span><button class="btn small" id="budXls">${icon('file-spreadsheet')} Excel</button></div>
       ${b.rows.length ? html`<div class="table-wrap"><table class="fin-budget"><thead><tr><th>GL code</th><th class="num">Budget</th><th class="num">Spent</th><th class="num">Remaining</th><th style="width:22%">Used</th><th></th></tr></thead><tbody>
-      ${b.rows.map((r) => html`<tr><td><b>${r.gl_code || '—'}</b><div class="muted small">${r.name}${r.note ? ' · ' + r.note : ''}</div></td>
-        <td class="num">${fmtNum(r.allocated)}</td><td class="num">${fmtNum(r.spent)}${r.vouchers ? html`<div class="muted small">${r.vouchers} PV${r.vouchers === 1 ? '' : 's'}</div>` : ''}</td>
-        <td class="num"><b class="${r.remaining < 0 ? 'fin-neg' : ''}">${fmtNum(r.remaining)}</b></td>
-        <td><div class="fin-bar ${pct(r) >= 100 ? 'over' : pct(r) >= 80 ? 'near' : ''}"><i style="width:${Math.min(100, pct(r))}%"></i></div><span class="small muted">${r.allocated ? pct(r) + '%' : r.spent ? 'No budget set' : ''}</span></td>
-        <td class="fin-acts"><button class="btn small" data-gl-edit="${r.gl_code}" title="Change budget">${icon('pencil')}</button><button class="btn small" data-gl-view="${r.gl_code}" title="Vouchers">${icon('eye')}</button></td></tr>`)}
+      ${b.rows.map((r) => html`<tr class="${r.under_general ? 'fin-sub' : ''}"><td><b>${r.gl_code || 'General'}</b><div class="muted small">${r.name}${r.note ? ' · ' + r.note : ''}</div></td>
+        <td class="num">${r.has_budget ? fmtNum(r.allocated) : '—'}</td><td class="num">${fmtNum(r.spent)}${r.vouchers ? html`<div class="muted small">${r.vouchers} PV${r.vouchers === 1 ? '' : 's'}</div>` : ''}${r.gl_code === '' && r.own_spent !== undefined && r.spent !== r.own_spent ? html`<div class="muted small">incl. GL codes without own budget</div>` : ''}</td>
+        <td class="num">${r.under_general ? html`<span class="muted">—</span>` : html`<b class="${r.remaining < 0 ? 'fin-neg' : ''}">${fmtNum(r.remaining)}</b>`}</td>
+        <td>${r.under_general ? html`<span class="small muted">Paid from general budget</span>` : html`<div class="fin-bar ${pct(r) >= 100 ? 'over' : pct(r) >= 80 ? 'near' : ''}"><i style="width:${Math.min(100, pct(r))}%"></i></div><span class="small muted">${r.allocated ? pct(r) + '%' : r.spent ? 'No budget set' : ''}</span>`}</td>
+        <td class="fin-acts"><button class="btn small" data-gl-edit="${r.gl_code}" title="${r.has_budget ? 'Change budget' : 'Set budget'}">${icon('pencil')}</button><button class="btn small" data-gl-view="${r.gl_code}" title="Vouchers">${icon('eye')}</button></td></tr>`)}
       </tbody><tfoot><tr><td><b>Total</b></td><td class="num"><b>${fmtNum(b.allocated)}</b></td><td class="num"><b>${fmtNum(b.spent)}</b></td><td class="num"><b>${fmtNum(b.remaining)}</b></td><td colspan="2"></td></tr></tfoot></table></div>`
-      : html`<div class="panel-body muted">No budget set for ${year} yet. Press <b>Set budget for a GL code</b> to add the amount given for each GL code.</div>`}</div>`.s;
+      : html`<div class="panel-body muted">No budget set for ${year} yet. Press <b>Set budget</b> to add a general budget or an amount for each GL code.</div>`}</div>`.s;
   cardify(view);
   $('#budYear', view).onchange = (e) => { location.hash = '#/budget?year=' + e.target.value; };
   const edit = (gl) => {
-    const cur = b.rows.find((r) => r.gl_code === gl);
-    const m = modal(gl ? `Budget ${year} — ${gl}` : `Set budget for ${year}`, html`<form class="form-grid">
-      <div class="full"><label>GL code *</label><select name="gl_code" required ${gl ? raw('disabled') : ''}>${glOptions(gls, gl, '— Choose —')}</select></div>
+    const isEdit = gl !== null, cur = isEdit ? b.rows.find((r) => r.gl_code === gl && r.has_budget) : null;
+    const label = (g) => g || 'General budget';
+    const m = modal(isEdit ? `Budget ${year} — ${label(gl)}` : `Set budget for ${year}`, html`<form class="form-grid">
+      <div class="full"><label>GL code <span class="muted small">(optional)</span></label><select name="gl_code" ${isEdit ? raw('disabled') : ''}>${glOptions(gls, gl || '', 'General budget — no GL code', !isEdit)}</select>
+        <div class="muted small" style="margin-top:4px">Leave as “General budget” for one budget for the year. It also covers GL codes that have no budget of their own.</div></div>
       <div><label>Budget for ${year} (MVR) *</label><input name="amount" type="number" min="0" step="0.01" required value="${cur ? cur.allocated : ''}"></div>
       <div><label>Note</label><input name="note" maxlength="200" value="${cur?.note || ''}" placeholder="e.g. Approved budget, supplementary"></div>
     </form>`, { foot: html`${cur && cur.allocated ? html`<button class="btn danger" data-a="del" style="margin-right:auto">${icon('trash-2')} Remove</button>` : ''}<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
     $('[data-a=c]', m.el).onclick = m.close;
+    wireGlAdd($('select[name=gl_code]', m.el));
     $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
       const f = $('form', m.el); if (!f.reportValidity()) return;
-      const fd = formData(f); await PUT('/funds/budget', { year, gl_code: gl || fd.gl_code, amount: fd.amount, note: fd.note }); m.close(); toast('Budget saved', 'ok'); route();
+      const fd = formData(f), code = isEdit ? gl : (fd.gl_code === '__add' ? '' : fd.gl_code || '');
+      if (!isEdit && b.rows.some((r) => r.gl_code === code && r.has_budget) && !(await confirmBox('Replace budget', `${label(code)} already has a ${year} budget of ${fmtMoney(b.rows.find((r) => r.gl_code === code).allocated)}. Replace it?`, 'Replace'))) return;
+      await PUT('/funds/budget', { year, gl_code: code, amount: fd.amount, note: fd.note }); m.close(); toast('Budget saved', 'ok'); route();
     });
     $('[data-a=del]', m.el)?.addEventListener('click', async () => {
-      if (!(await confirmBox('Remove budget', `Remove the ${year} budget for ${gl}? Vouchers already paid stay as they are.`, 'Remove'))) return;
+      if (!(await confirmBox('Remove budget', `Remove the ${year} budget for ${label(gl)}? Vouchers already paid stay as they are.`, 'Remove'))) return;
       await api('DELETE', `/funds/budget?year=${year}&gl=${encodeURIComponent(gl)}`); m.close(); route();
     });
   };
   $('#budAdd', view).onclick = () => edit(null);
+  $('#budGl', view).onclick = async () => { const code = await addGlCode(); if (code) edit(code); };
   $$('[data-gl-edit]', view).forEach((x) => x.onclick = () => edit(x.dataset.glEdit));
   $$('[data-gl-view]', view).forEach((x) => x.onclick = async () => {
-    const d = await GET(`/funds/entries?fund=budget&from=${year}-01-01&to=${year}-12-31&gl=${encodeURIComponent(x.dataset.glView)}`);
-    const r = b.rows.find((y) => y.gl_code === x.dataset.glView);
-    const m = modal(`${x.dataset.glView} ${r?.name ? '— ' + r.name : ''} · ${year}`, html`<div class="muted small" style="margin-bottom:8px">Budget ${fmtMoney(r?.allocated)} · spent ${fmtMoney(r?.spent)} · remaining ${fmtMoney(r?.remaining)}</div>${ledgerHtml(d, { balance: false })}`, { wide: true });
+    const g = x.dataset.glView, r = b.rows.find((y) => y.gl_code === g);
+    const d = await GET(`/funds/entries?fund=budget&from=${year}-01-01&to=${year}-12-31${g === '' && r?.own_spent !== undefined && r.spent !== r.own_spent ? '' : '&gl=' + encodeURIComponent(g || '-')}`);
+    if (g === '' && r?.own_spent !== undefined) { const own = new Set(b.rows.filter((y) => y.has_budget && y.gl_code).map((y) => y.gl_code)); d.entries = d.entries.filter((e) => !own.has(e.gl_code || '')); }
+    const m = modal(`${g || 'General budget'} ${g && r?.name ? '— ' + r.name : ''} · ${year}`, html`<div class="muted small" style="margin-bottom:8px">Budget ${fmtMoney(r?.allocated)} · spent ${fmtMoney(r?.spent)} · remaining ${fmtMoney(r?.remaining)}</div>${ledgerHtml(d, { balance: false })}`, { wide: true });
     cardify(m.el);
   });
   wireUncounted(view, sum.uncounted.filter((x) => /budget/i.test(x.type)), () => route());
   $('#budXls', view).onclick = () => downloadXLSX(`ihc-budget-${year}.xlsx`, ['GL code', 'GL name', 'Budget', 'Spent', 'Remaining', 'Used %', 'Vouchers', 'Note'],
-    b.rows.map((r) => [r.gl_code, r.name, r.allocated, r.spent, r.remaining, r.allocated ? Math.round((r.spent / r.allocated) * 1000) / 10 : '', r.vouchers, r.note]),
+    b.rows.map((r) => [r.gl_code || 'General', r.name, r.has_budget ? r.allocated : '', r.spent, r.under_general ? '' : r.remaining, r.allocated ? Math.round((r.spent / r.allocated) * 1000) / 10 : '', r.vouchers, r.note]),
     { title: `Budget ${year} — by GL code`, subtitle: `Budget ${fmtMoney(b.allocated)} · spent ${fmtMoney(b.spent)} · remaining ${fmtMoney(b.remaining)}`, sheet: `Budget ${year}`, totals: ['Budget', 'Spent', 'Remaining', 'Vouchers'], text: ['GL code'] });
 };
 
