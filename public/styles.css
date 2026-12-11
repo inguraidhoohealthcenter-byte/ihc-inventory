@@ -1026,3 +1026,6 @@ a.list-row:hover { background: var(--hover); text-decoration: none; }
 .roster-pick h3 { font-size: .95rem; margin: 0 0 8px; display: flex; align-items: center; gap: 6px; }
 .roster-pick-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .roster-pick-row select { flex: 1; min-width: 220px; }
+.st-warn { color: var(--warn, #b45309); font-weight: 600; }
+.st-contract[hidden] { display: none; }
+.fin-cards.st-cards { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }

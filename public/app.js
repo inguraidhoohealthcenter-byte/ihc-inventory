@@ -84,7 +84,7 @@ const PERM_GROUPS = [
   { name: 'Duty roster', roster: true },
   { name: 'Leave balance', perms: [['leave_view', 'View leave balances'], ['leave_edit', 'Adjust balances, joining dates & leave days per year']] },
   { name: 'Reports & settings', perms: [['reports', 'Reports'], ['settings', 'Settings, departments / units & item categories']] },
-  { name: 'Staff', perms: [['staff_view', 'View staff list'], ['staff_edit', 'Add & edit staff (permanent / temporary, local / foreign, roster)']] },
+  { name: 'Staff', perms: [['staff_view', 'View staff list'], ['staff_edit', 'Add & edit staff (permanent / contract / temporary, local / foreign, roster)']] },
   { name: 'Work anniversaries', perms: [['anniv_view', 'View anniversaries & make cards'], ['anniv_edit', 'Upload & change staff photos']] },
   { name: 'Finance', wide: true, perms: [['pv', 'Payment vouchers (fill in, download, save, GL codes)'], ['fin_report', 'Finance report (all funds)']],
     rows: [['petty', 'Petty cash'], ['budget', 'Budget'], ['stafffund', 'Staff fund']] },
@@ -713,6 +713,8 @@ function buildNotes(d, lv) {
   if (seeStock && t.expiring_batches) note('warn', 'hourglass', `${t.expiring_batches} batch${t.expiring_batches === 1 ? '' : 'es'} expiring in the next ${d.warn_days} days`, '#/reports?tab=expiry');
   if (seeEquip && d.assets.needs_attention) note('warn', 'wrench', `${d.assets.needs_attention} equipment under repair or out of order`, '#/assets?status=under_repair');
   if (seeEquip && d.assets.service_due) note('warn', 'wrench', `${d.assets.service_due} equipment due for service in 30 days`, '#/assets?service_due=1');
+  if (d.contracts?.ended) note('warn', 'file-clock', `${d.contracts.ended} staff contract${d.contracts.ended === 1 ? ' has' : 's have'} ended`, '#/staff?emp=contract');
+  if (d.contracts?.ending) note('warn', 'file-clock', `${d.contracts.ending} staff contract${d.contracts.ending === 1 ? '' : 's'} ending in the next 30 days`, '#/staff?emp=contract');
   if (lv && lv.total) note('info', 'plane', `${lv.total} staff on leave or off today — ${Object.entries(lv.counts).map(([c, n]) => `${c} ${n}`).join(' · ')}`, null, 'leaveNote');
   return notes;
 }
@@ -3376,7 +3378,7 @@ PAGES.leave = async (view, { query }) => {
     <div class="table-wrap"><table class="bal-table"><thead><tr><th>Name</th><th>Joined</th><th>Leave year</th>${d.types.map((t) => html`<th class="num">${t.code}<div class="small muted" style="text-transform:none;letter-spacing:0">${t.name}</div></th>`)}</tr></thead>
       <tbody>${list.length ? list.map((s) => html`<tr class="clickable" data-id="${s.id}"><td><strong>${s.name}</strong><div class="small muted">${s.designation}${s.foreign_worker ? html` · <span class="badge">foreign</span>` : ''}${s.section === 'other' ? html` · <span class="badge info">not on a roster</span>` : ''}</div></td>
         <td class="nowrap">${s.joined_date ? fmtDate(s.joined_date) : html`<span class="badge warn">Not set</span>`}</td>
-        <td class="small nowrap">${balYear(s.year)}${s.year.calendar ? html`<div class="muted">calendar year</div>` : s.year.not_started ? html`<div class="muted">starts later</div>` : ''}</td>
+        <td class="small nowrap">${balYear(s.year)}${s.year.contract ? html`<div class="muted">contract period${s.year.ended ? ' · ended' : s.year.not_started ? ' · not started' : ''}</div>` : s.year.calendar ? html`<div class="muted">calendar year</div>` : s.year.not_started ? html`<div class="muted">starts later</div>` : ''}</td>
         ${d.types.map((t) => cell(s.balance[t.code], t))}</tr>`) : html`<tr><td colspan="${3 + d.types.length}" class="empty">${section === 'other' ? 'No staff added yet. Click “Add staff not on a roster”.' : 'No staff found.'}</td></tr>`}</tbody></table></div></div>`.s;
   const f = $('#f', view);
   f.onsubmit = (e) => { e.preventDefault(); location.hash = `#/leave?${new URLSearchParams([...new FormData(f)].filter(([, v]) => v))}`; };
@@ -3407,7 +3409,7 @@ async function leaveDetail(id, date, canEdit) {
   const asOf = adj[0]?.as_of || (today() < r.year.start ? r.year.start : today() > r.year.end ? r.year.end : today());
   const m = modal(`${r.name} — leave`, html`
     <div class="bal-head"><div><div class="small muted">${r.designation} · ${r.roster}</div>
-      <div>Leave year: <strong>${balYear(r.year)}</strong>${r.year.calendar ? html` <span class="badge warn">calendar year — joining date not set</span>` : ''}</div></div>
+      <div>${r.year.contract ? 'Contract period' : 'Leave year'}: <strong>${balYear(r.year)}</strong>${r.year.contract ? html` <span class="badge info">contract — leave days pro-rated to ${r.year.contract_days} days</span>${r.year.ended ? html` <span class="badge warn">contract ended</span>` : ''}` : r.year.calendar ? html` <span class="badge warn">calendar year — joining date not set</span>` : ''}</div></div>
       ${canEdit ? html`<form class="bal-join" id="jf"><label>Joined on</label><input type="date" name="joined_date" value="${r.joined_date || ''}"><button class="btn small primary">Save</button></form>` : html`<div>Joined: ${r.joined_date ? fmtDate(r.joined_date) : '—'}</div>`}</div>
     <div class="leave-types" style="margin:12px 0">${r.types.map((t) => { const b = r.balance[t.code]; if (t.unpaid) return html`<div class="leave-type has ${b.used ? 'np' : ''}"><div class="lt-code">${t.code}</div><div class="lt-name">${t.name}</div>
       <div class="lt-n">${b.used} <span class="small muted">day${b.used === 1 ? '' : 's'}</span></div><div class="small">no pay this leave year</div></div>`; return html`<div class="leave-type has ${b.no_pay ? 'np' : ''}"><div class="lt-code">${t.code}</div><div class="lt-name">${t.name}</div>
@@ -3463,8 +3465,11 @@ async function leaveDetail(id, date, canEdit) {
 }
 
 // ----- Staff: one list for everyone; Permanent / Temporary and Local / Foreign -----
-const EMP = { permanent: 'Permanent', temporary: 'Temporary' };
-const staffTypeBadges = (s) => html`<span class="badge ${s.employment === 'temporary' ? 'warn' : 'ok'}">${EMP[s.employment] || 'Permanent'}</span> <span class="badge ${s.foreign_worker ? 'info' : ''}">${s.foreign_worker ? 'Foreign' : 'Local'}</span>`;
+const EMP = { permanent: 'Permanent', contract: 'Contract', temporary: 'Temporary' };
+// 'ended' | 'ending' (30 days) | '' for a contract
+const contractState = (s) => (s.employment === 'contract' && s.contract_end ? (daysUntil(s.contract_end) < 0 ? 'ended' : daysUntil(s.contract_end) <= 30 ? 'ending' : '') : '');
+const staffTypeBadges = (s) => html`<span class="badge ${s.employment === 'temporary' ? 'warn' : s.employment === 'contract' ? 'info' : 'ok'}">${EMP[s.employment] || 'Permanent'}</span> <span class="badge ${s.foreign_worker ? 'info' : ''}">${s.foreign_worker ? 'Foreign' : 'Local'}</span>
+  ${s.employment === 'contract' && s.contract_end ? html`<div class="small ${contractState(s) ? 'st-warn' : 'muted'}">${contractState(s) === 'ended' ? `Contract ended ${fmtDate(s.contract_end)}` : `${fmtDate(s.contract_start)} – ${fmtDate(s.contract_end)}${contractState(s) === 'ending' ? ` · ends in ${daysUntil(s.contract_end)} day${daysUntil(s.contract_end) === 1 ? '' : 's'}` : ''}`}</div>` : ''}`;
 const serviceYears = (joined) => {
   if (!joined) return '';
   const [y, m, d] = joined.split('-').map(Number), [ty, tm, td] = today().split('-').map(Number);
@@ -3485,20 +3490,32 @@ function staffForm(s, d, preset = {}) {
     <div><label>Duty roster</label><select name="section" ${lockRoster ? raw('disabled') : ''}>${Object.entries(d.sections).map(([k, l]) => html`<option value="${k}" ${k === s.section ? raw('selected') : ''}>${l}</option>`)}</select>
       ${lockRoster ? html`<div class="field-hint">Already has duty on this roster, so it stays here (past rosters are kept).</div>` : ''}</div>
     <div><label>Joined on</label><input type="date" name="joined_date" value="${s.joined_date || ''}"><div class="field-hint">Used for leave years and work anniversaries.</div></div>
-    <div><label>Employment</label><div class="seg-pick">${Object.entries(EMP).map(([k, l]) => html`<label class="check"><input type="radio" name="employment" value="${k}" ${s.employment === k ? raw('checked') : ''}> ${l}</label>`)}</div>
-      <div class="field-hint">Temporary staff are not in Leave balance or Staff fund.</div></div>
+    <div class="full"><label>Employment</label><div class="seg-pick">${Object.entries(EMP).map(([k, l]) => html`<label class="check"><input type="radio" name="employment" value="${k}" ${s.employment === k ? raw('checked') : ''}> ${l}</label>`)}</div>
+      <div class="field-hint">Contract staff get leave pro-rated to their contract and are in the Staff fund. Temporary staff are not in Leave balance or Staff fund.</div></div>
+    <div class="st-contract"><label>Contract start *</label><input type="date" name="contract_start" value="${s.contract_start || ''}"></div>
+    <div class="st-contract"><label>Contract end *</label><input type="date" name="contract_end" value="${s.contract_end || ''}"><div class="field-hint" id="stLen"></div></div>
     <div><label>Local / foreign</label><div class="seg-pick"><label class="check"><input type="radio" name="foreign_worker" value="" ${!s.foreign_worker ? raw('checked') : ''}> Local</label><label class="check"><input type="radio" name="foreign_worker" value="1" ${s.foreign_worker ? raw('checked') : ''}> Foreign</label></div>
       <div class="field-hint">Foreign workers get 1 day off a week in roster Auto-fill.</div></div>
     ${isNew ? '' : html`<div class="full"><label class="check"><input type="checkbox" name="active" ${s.active ? raw('checked') : ''}> Currently working here</label><div class="field-hint">Untick when someone leaves. Their past rosters, leave and payments are kept.</div></div>`}
   </form>`, { foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">${isNew ? 'Add' : 'Save'}</button>` });
   const f = $('form', m.el);
   $('[data-a=c]', m.el).onclick = m.close;
+  const syncContract = () => {
+    const on = f.employment.value === 'contract';
+    $$('.st-contract', m.el).forEach((x) => { x.hidden = !on; $('input', x).required = on; });
+    const a = f.contract_start.value, b = f.contract_end.value;
+    $('#stLen', m.el).textContent = on && a && b && b >= a ? `${Math.round((Date.parse(b) - Date.parse(a)) / 86400000) + 1} days — leave days are pro-rated to this` : '';
+  };
+  $$('input[name=employment], input[name=contract_start], input[name=contract_end]', m.el).forEach((x) => x.addEventListener('change', syncContract));
+  syncContract();
   return new Promise((resolve) => {
     $('[data-a=c]', m.el).onclick = () => { m.close(); resolve(null); };
     $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
       if (!f.reportValidity()) return;
       const body = { name: f.name.value, designation: f.designation.value, section: lockRoster ? s.section : f.section.value, joined_date: f.joined_date.value,
-        employment: f.employment.value, foreign_worker: f.foreign_worker.value === '1', active: isNew ? true : f.active.checked };
+        employment: f.employment.value, foreign_worker: f.foreign_worker.value === '1', active: isNew ? true : f.active.checked,
+        contract_start: f.contract_start.value, contract_end: f.contract_end.value };
+      if (body.employment === 'contract' && body.contract_end < body.contract_start) throw new Error('The contract end must be after the start');
       const r = isNew ? await POST('/staff', body) : await PUT('/staff/' + s.id, body);
       m.close(); toast(isNew ? `${body.name} added` : 'Saved', 'ok'); resolve({ ...body, id: isNew ? r.id : s.id });
     });
@@ -3516,9 +3533,11 @@ PAGES.staff = async (view, { query }) => {
     view.innerHTML = html`<div class="page-head"><div><h1>Staff</h1><div class="muted small">Everyone at the health centre, on a duty roster or not. Rosters, Leave balance, Staff fund and Work anniversaries use this list.</div></div>
       <div class="spacer"></div><div class="btn-row">${d.can_edit ? html`<button class="btn primary" id="stAdd">${icon('plus')} Add staff</button>` : ''}<button class="btn" id="stXls">${icon('file-spreadsheet')} Excel</button></div></div>
       ${d.ready ? '' : html`<div class="rule-warn" style="margin-bottom:14px">Permanent / Temporary is not switched on in the database yet, so everyone shows as Permanent.</div>`}
-      <div class="fin-cards">
+      ${(() => { const c = cur.filter((s) => contractState(s)); return c.length ? html`<div class="rule-warn" style="margin-bottom:14px">${icon('triangle-alert')} ${raw(c.map((s) => html`<b>${s.name}</b> — ${contractState(s) === 'ended' ? `contract ended ${fmtDate(s.contract_end)}` : `contract ends ${fmtDate(s.contract_end)}`}`).map((x) => x.s).join(' · '))}. Renew the contract dates or untick “Currently working here” if they have left.</div>` : ''; })()}
+      <div class="fin-cards st-cards">
         <div class="fin-card"><span class="muted small">Staff working now</span><b>${cur.length}</b></div>
-        <div class="fin-card"><span class="muted small">Permanent</span><b>${count((s) => s.employment !== 'temporary')}</b></div>
+        <div class="fin-card"><span class="muted small">Permanent</span><b>${count((s) => s.employment === 'permanent' || !s.employment)}</b></div>
+        <div class="fin-card"><span class="muted small">Contract</span><b>${count((s) => s.employment === 'contract')}</b></div>
         <div class="fin-card"><span class="muted small">Temporary</span><b>${count((s) => s.employment === 'temporary')}</b></div>
         <div class="fin-card"><span class="muted small">Local / Foreign</span><b>${count((s) => !s.foreign_worker)} / ${count((s) => s.foreign_worker)}</b></div>
       </div>
@@ -3542,9 +3561,9 @@ PAGES.staff = async (view, { query }) => {
     $('#stOld', view).onchange = (e) => { showOld = e.target.checked; keep(); draw(); };
     $('#stAdd', view)?.addEventListener('click', async () => { if (await staffForm(null, d, roster ? { section: roster } : {})) route(); });
     if (d.can_edit) $$('tr[data-id]', view).forEach((tr) => tr.onclick = async () => { if (await staffForm(d.staff.find((x) => x.id === +tr.dataset.id), d)) route(); });
-    $('#stXls', view).onclick = () => downloadXLSX(`ihc-staff-${today()}.xlsx`, ['Name', 'Designation', 'Duty roster', 'Employment', 'Local / Foreign', 'Joined', 'Service', 'Status'],
-      list.map((s) => [s.name, s.designation, s.roster, EMP[s.employment] || 'Permanent', s.foreign_worker ? 'Foreign' : 'Local', s.joined_date || '', serviceYears(s.joined_date), s.active ? 'Working' : 'Left']),
-      { title: 'Staff — Inguraidhoo Health Center', subtitle: `As of ${fmtDate(today())}`, sheet: 'Staff', text: ['Joined'] });
+    $('#stXls', view).onclick = () => downloadXLSX(`ihc-staff-${today()}.xlsx`, ['Name', 'Designation', 'Duty roster', 'Employment', 'Contract start', 'Contract end', 'Local / Foreign', 'Joined', 'Service', 'Status'],
+      list.map((s) => [s.name, s.designation, s.roster, EMP[s.employment] || 'Permanent', s.contract_start || '', s.contract_end || '', s.foreign_worker ? 'Foreign' : 'Local', s.joined_date || '', serviceYears(s.joined_date), s.active ? 'Working' : 'Left']),
+      { title: 'Staff — Inguraidhoo Health Center', subtitle: `As of ${fmtDate(today())}`, sheet: 'Staff', text: ['Joined', 'Contract start', 'Contract end'] });
   };
   draw();
 };
