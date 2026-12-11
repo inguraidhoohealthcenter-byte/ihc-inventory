@@ -1337,8 +1337,10 @@ route('GET', '/assets', async ({ user, url }) => {
   if (p.get('q')) { params.push(`%${p.get('q')}%`); where.push(`(a.name ilike $1 or a.asset_tag ilike $1 or a.serial_no ilike $1 or a.model ilike $1)`); }
   if (p.get('status')) { params.push(p.get('status')); where.push(`a.status = $${params.length}`); }
   if (p.get('department_id')) { params.push(intOrNull(p.get('department_id'))); where.push(`a.department_id = $${params.length}`); }
+  if (p.get('category_id')) { params.push(intOrNull(p.get('category_id'))); where.push(`a.category_id = $${params.length}`); }
   if (p.get('service_due')) where.push(`a.next_service_date <= current_date + 30 and a.status <> 'condemned'`);
-  return { assets: await q(`${ASSET_SELECT} ${where.length ? 'where ' + where.join(' and ') : ''} order by a.asset_tag`, params) };
+  // grouped by category (no category last), then by tag
+  return { assets: await q(`${ASSET_SELECT} ${where.length ? 'where ' + where.join(' and ') : ''} order by (a.category_id is null), c.name, a.asset_tag`, params) };
 });
 route('GET', '/assets/:id', async ({ user, params }) => {
   needPerm(user, 'equipment_view');
