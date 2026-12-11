@@ -557,17 +557,245 @@ route('POST', '/pv/save', async ({ user, body }) => {
   if (old && !body.replace) fail(409, `${no} is already saved`);
   const now = new Date().toISOString(), who = user.full_name || user.username;
   const doc = { voucher: { ...v, pvNo: no }, saved_at: now, saved_by: who, created_at: prev.created_at || now, created_by: prev.created_by || who };
-  await q(`insert into settings(key, value) values ($1, $2) on conflict (key) do update set value = excluded.value`, [PV_DOC + no, JSON.stringify(doc)]);
+  const funded = await tx(async (t) => {
+    await t.q(`insert into settings(key, value) values ($1, $2) on conflict (key) do update set value = excluded.value`, [PV_DOC + no, JSON.stringify(doc)]);
+    return pvToFunds(t, no, doc.voucher, user);
+  });
   const c = await pvConfig();
   if (!c.latest || pvNewer(no, c.latest)) { c.latest = no; await savePvConfig(c); }
-  return { saved: pvSummary(PV_DOC + no, JSON.stringify(doc)), config: c, replaced: !!old };
+  return { saved: pvSummary(PV_DOC + no, JSON.stringify(doc)), config: c, replaced: !!old, funded };
 });
 route('DELETE', '/pv/doc', async ({ user, url }) => {
   if (!user) fail(401, 'Please sign in');
   if (user.role !== 'admin') fail(403, 'Only an administrator can delete a saved voucher');
   const no = pvNoClean(url.searchParams.get('no'));
-  await q(`delete from settings where key = $1`, [PV_DOC + no]);
+  await tx(async (t) => {
+    await t.q(`delete from settings where key = $1`, [PV_DOC + no]);
+    if ((await t.q1(`select to_regclass('public.fund_entries') as t`))?.t) await t.q(`delete from fund_entries where pv_no = $1`, [no]);
+  });
   return { ok: true };
+});
+
+// ---------------------------------------------------------------------------
+// Finance: petty cash, budget (per GL code per year) and staff fund.
+// A saved payment voucher takes its amount from the fund that matches its Type,
+// one line per GL code; saving it again replaces those lines, deleting it removes them.
+// ---------------------------------------------------------------------------
+const FUNDS = { petty: 'Petty cash', budget: 'Budget', staff: 'Staff fund' };
+const PV_FUND = { 'budget': 'budget', 'petty cash': 'petty', 'staff fund': 'staff' };
+const money = (n) => Math.round((Number(n) || 0) * 100) / 100;
+function pvFundLines(v) {
+  const fund = PV_FUND[String(v.type || '').trim().toLowerCase()];
+  if (!fund) return { fund: null, lines: [] };
+  const rate = Number(v.rate) || 1, by = new Map();
+  for (const l of Array.isArray(v.lines) ? v.lines : []) {
+    const a = money((Number(l.amount) || 0) * rate);
+    if (a > 0) by.set(l.gl || '', money((by.get(l.gl || '') || 0) + a));
+  }
+  return { fund, lines: [...by].map(([gl, amount]) => ({ gl, amount })) };
+}
+async function pvToFunds(t, no, v, user) {
+  if (!(await t.q1(`select to_regclass('public.fund_entries') as t`))?.t) return null; // finance tables not set up yet
+  return (async () => {
+    await t.q(`delete from fund_entries where pv_no = $1`, [no]);
+    const { fund, lines } = pvFundLines(v);
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(v.date || '') ? v.date : new Date().toISOString().slice(0, 10);
+    const what = [v.vendor, v.note].filter(Boolean).join(' — ');
+    for (const l of lines) {
+      await t.q(`insert into fund_entries(fund, direction, entry_date, amount, description, gl_code, pv_no, created_by)
+        values ($1, 'out', $2, $3, $4, $5, $6, $7)`, [fund, date, l.amount, what || null, l.gl || null, no, user.id]);
+    }
+    return fund ? { fund, total: money(lines.reduce((a, l) => a + l.amount, 0)) } : null;
+  })();
+}
+const needFunds = async () => {
+  const ok = await q1(`select to_regclass('public.fund_entries') as t`);
+  if (!ok?.t) fail(503, 'The finance tables are not set up yet. Please run supabase/funds.sql in Supabase first.');
+};
+const fundConfig = async () => {
+  const r = await q1(`select value from settings where key = 'fund_config'`);
+  let c = {}; try { c = r ? JSON.parse(r.value) : {}; } catch {}
+  return { staff_monthly: Number(c.staff_monthly) || 0, petty_low: Number(c.petty_low) || 0 };
+};
+const balanceOf = async (fund, upTo = null) => {
+  const r = await q1(`select coalesce(sum(case when direction = 'in' then amount else -amount end), 0) as b,
+      coalesce(sum(amount) filter (where direction = 'in'), 0) as i, coalesce(sum(amount) filter (where direction = 'out'), 0) as o
+    from fund_entries where fund = $1 and ($2::date is null or entry_date <= $2::date)`, [fund, upTo]);
+  return { balance: money(r.b), money_in: money(r.i), money_out: money(r.o) };
+};
+const glNames = async () => Object.fromEntries(((await pvConfig()).gl_codes || []).filter((g) => g && typeof g === 'object').map((g) => [g.code, g.name || '']));
+async function budgetFor(year) {
+  const alloc = await q(`select gl_code, amount::float as amount, note from budget_allocations where year = $1`, [year]);
+  const spent = await q(`select gl_code, sum(amount)::float as spent, count(distinct pv_no)::int as vouchers from fund_entries
+    where fund = 'budget' and direction = 'out' and extract(year from entry_date) = $1 group by gl_code`, [year]);
+  const names = await glNames(), by = new Map();
+  for (const a of alloc) by.set(a.gl_code || '', { gl_code: a.gl_code, allocated: money(a.amount), note: a.note || '', spent: 0, vouchers: 0 });
+  for (const x of spent) { const k = x.gl_code || ''; const o = by.get(k) || { gl_code: x.gl_code, allocated: 0, note: '', spent: 0, vouchers: 0 }; o.spent = money(x.spent); o.vouchers = x.vouchers; by.set(k, o); }
+  const rows = [...by.values()].map((o) => ({ ...o, name: names[o.gl_code] || '', remaining: money(o.allocated - o.spent) }))
+    .sort((a, b) => String(a.gl_code).localeCompare(String(b.gl_code)));
+  const sum = (k) => money(rows.reduce((a, r) => a + r[k], 0));
+  return { year, rows, allocated: sum('allocated'), spent: sum('spent'), remaining: sum('remaining') };
+}
+// Saved vouchers whose amounts are not in the funds yet (saved before the finance tables existed)
+async function uncountedPvs() {
+  const docs = await q(`select key, value from settings where key like 'pvdoc:%'`);
+  const have = new Set((await q(`select distinct pv_no from fund_entries where pv_no is not null`)).map((r) => r.pv_no));
+  const out = [];
+  for (const d of docs) {
+    let v = {}; try { v = JSON.parse(d.value).voucher || {}; } catch {}
+    const no = d.key.slice(PV_DOC.length);
+    if (!have.has(no) && pvFundLines(v).lines.length) out.push({ pv_no: no, type: v.type, date: v.date, vendor: v.vendor || '', total: money(pvFundLines(v).lines.reduce((a, l) => a + l.amount, 0)) });
+  }
+  return out.sort((a, b) => String(a.pv_no).localeCompare(String(b.pv_no)));
+}
+
+route('GET', '/funds/summary', async ({ user, url }) => {
+  needPerm(user, 'pv');
+  await needFunds();
+  const year = +url.searchParams.get('year') || new Date().getFullYear();
+  const [petty, staff, budget, config, uncounted] = await Promise.all([balanceOf('petty'), balanceOf('staff'), budgetFor(year), fundConfig(), uncountedPvs()]);
+  return { petty, staff, budget, config, uncounted };
+});
+route('GET', '/funds/config', async ({ user }) => { needPerm(user, 'pv'); return fundConfig(); });
+route('PUT', '/funds/config', async ({ user, body }) => {
+  needPerm(user, 'pv');
+  const c = { ...(await fundConfig()) };
+  if (body.staff_monthly !== undefined) c.staff_monthly = Math.max(0, money(body.staff_monthly));
+  if (body.petty_low !== undefined) c.petty_low = Math.max(0, money(body.petty_low));
+  await q(`insert into settings(key, value) values ('fund_config', $1) on conflict (key) do update set value = excluded.value`, [JSON.stringify(c)]);
+  return c;
+});
+// One fund's entries for a date range, with the balance before, running balance and totals
+route('GET', '/funds/entries', async ({ user, url }) => {
+  needPerm(user, 'pv');
+  await needFunds();
+  const fund = url.searchParams.get('fund');
+  if (fund && !FUNDS[fund]) fail(400, 'Unknown fund');
+  const from = url.searchParams.get('from') || '2000-01-01', to = url.searchParams.get('to') || '2100-12-31';
+  const gl = url.searchParams.get('gl') || null;
+  const rows = await q(`select e.id, e.fund, e.direction, to_char(e.entry_date, 'YYYY-MM-DD') as date, e.amount::float as amount, e.description,
+      e.gl_code, e.pv_no, e.staff_id, s.name as staff_name, e.period, u.full_name as created_by, e.created_at
+    from fund_entries e left join roster_staff s on s.id = e.staff_id left join users u on u.id = e.created_by
+    where ($1::text is null or e.fund = $1) and e.entry_date between $2::date and $3::date and ($4::text is null or e.gl_code = $4)
+    order by e.entry_date, e.id`, [fund || null, from, to, gl]);
+  const names = await glNames();
+  let opening = 0;
+  if (fund && fund !== 'budget' && !gl) { const d = new Date(from + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - 1); opening = (await balanceOf(fund, d.toISOString().slice(0, 10))).balance; }
+  let bal = opening;
+  const list = rows.map((r) => { bal = money(bal + (r.direction === 'in' ? r.amount : -r.amount)); return { ...r, gl_name: names[r.gl_code] || '', balance: bal }; });
+  const mi = money(rows.filter((r) => r.direction === 'in').reduce((a, r) => a + r.amount, 0));
+  const mo = money(rows.filter((r) => r.direction === 'out').reduce((a, r) => a + r.amount, 0));
+  return { fund, from, to, opening, money_in: mi, money_out: mo, closing: money(opening + mi - mo), entries: list };
+});
+const cleanEntry = (b) => {
+  const fund = b.fund, direction = b.direction;
+  if (!FUNDS[fund]) fail(400, 'Choose a fund');
+  if (!['in', 'out'].includes(direction)) fail(400, 'Choose money in or money out');
+  if (fund === 'budget' && direction === 'in') fail(400, 'Set the budget for each GL code on the Budget page');
+  const amount = money(b.amount);
+  if (!(amount > 0)) fail(400, 'Enter an amount above 0');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(b.date || '')) fail(400, 'Enter a date');
+  return { fund, direction, amount, date: b.date, description: str(b.description, 300) || null, gl: str(b.gl_code, 20) || null,
+    staff_id: b.staff_id ? +b.staff_id : null, period: /^\d{4}-\d{2}$/.test(b.period || '') ? b.period : null };
+};
+route('POST', '/funds/entries', async ({ user, body }) => {
+  needPerm(user, 'pv');
+  await needFunds();
+  const e = cleanEntry(body);
+  return q1(`insert into fund_entries(fund, direction, entry_date, amount, description, gl_code, staff_id, period, created_by)
+    values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`, [e.fund, e.direction, e.date, e.amount, e.description, e.gl, e.staff_id, e.period, user.id]);
+});
+route('PUT', '/funds/entries/:id', async ({ user, body, params }) => {
+  needPerm(user, 'pv');
+  const old = await q1(`select pv_no from fund_entries where id = $1`, [+params.id]);
+  if (!old) fail(404, 'Entry not found');
+  if (old.pv_no) fail(400, `This comes from ${old.pv_no}. Change the payment voucher instead.`);
+  const e = cleanEntry(body);
+  await q(`update fund_entries set fund = $1, direction = $2, entry_date = $3, amount = $4, description = $5, gl_code = $6, staff_id = $7, period = $8 where id = $9`,
+    [e.fund, e.direction, e.date, e.amount, e.description, e.gl, e.staff_id, e.period, +params.id]);
+  return { ok: true };
+});
+route('DELETE', '/funds/entries/:id', async ({ user, params }) => {
+  needPerm(user, 'pv');
+  const old = await q1(`select pv_no from fund_entries where id = $1`, [+params.id]);
+  if (!old) fail(404, 'Entry not found');
+  if (old.pv_no) fail(400, `This comes from ${old.pv_no}. It is removed only when that voucher is deleted.`);
+  await q(`delete from fund_entries where id = $1`, [+params.id]);
+  return { ok: true };
+});
+// Budget per GL code per year
+route('GET', '/funds/budget', async ({ user, url }) => {
+  needPerm(user, 'pv');
+  await needFunds();
+  return budgetFor(+url.searchParams.get('year') || new Date().getFullYear());
+});
+route('PUT', '/funds/budget', async ({ user, body }) => {
+  needPerm(user, 'pv');
+  await needFunds();
+  const year = +body.year, gl = str(body.gl_code, 20), amount = money(body.amount);
+  if (!(year >= 2000 && year <= 2100)) fail(400, 'Choose a year');
+  if (!gl) fail(400, 'Choose a GL code');
+  if (!(amount >= 0)) fail(400, 'Enter the budget amount');
+  await q(`insert into budget_allocations(year, gl_code, amount, note, updated_by) values ($1, $2, $3, $4, $5)
+    on conflict (year, gl_code) do update set amount = excluded.amount, note = excluded.note, updated_by = excluded.updated_by, updated_at = now()`,
+    [year, gl, amount, str(body.note, 200) || null, user.id]);
+  return budgetFor(year);
+});
+route('DELETE', '/funds/budget', async ({ user, url }) => {
+  needPerm(user, 'pv');
+  const year = +url.searchParams.get('year');
+  await q(`delete from budget_allocations where year = $1 and gl_code = $2`, [year, url.searchParams.get('gl')]);
+  return budgetFor(year);
+});
+// Staff fund: each person's contributions for a month, and the whole year
+route('GET', '/funds/staff', async ({ user, url }) => {
+  needPerm(user, 'pv');
+  await needFunds();
+  const year = +url.searchParams.get('year') || new Date().getFullYear();
+  const staff = await q(`select id, name, designation, section from roster_staff where active order by name`);
+  const paid = await q(`select staff_id, period, sum(amount)::float as amount from fund_entries
+    where fund = 'staff' and direction = 'in' and staff_id is not null and period like $1 group by staff_id, period`, [`${year}-%`]);
+  const by = {};
+  for (const p of paid) (by[p.staff_id] ||= {})[p.period] = money(p.amount);
+  return { year, staff: staff.map((s) => ({ ...s, roster: sectionName(s.section), paid: by[s.id] || {} })), config: await fundConfig() };
+});
+route('POST', '/funds/staff', async ({ user, body }) => {
+  needPerm(user, 'pv');
+  await needFunds();
+  const period = String(body.period || '');
+  if (!/^\d{4}-\d{2}$/.test(period)) fail(400, 'Choose the month');
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(body.date || '') ? body.date : new Date().toISOString().slice(0, 10);
+  const items = Array.isArray(body.items) ? body.items : [];
+  const label = new Date(period + '-01T00:00:00Z').toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  await tx(async (t) => {
+    for (const it of items) {
+      const id = +it.staff_id, amount = money(it.amount);
+      if (!id) continue;
+      // one contribution per person per month: the new amount replaces what was entered before
+      await t.q(`delete from fund_entries where fund = 'staff' and direction = 'in' and staff_id = $1 and period = $2 and pv_no is null`, [id, period]);
+      if (amount > 0) await t.q(`insert into fund_entries(fund, direction, entry_date, amount, description, staff_id, period, created_by)
+        values ('staff', 'in', $1, $2, $3, $4, $5, $6)`, [date, amount, `Contribution — ${label}`, id, period, user.id]);
+    }
+  });
+  return { ok: true };
+});
+// Vouchers saved before the finance tables existed: count them now (only when asked)
+route('GET', '/funds/uncounted', async ({ user }) => { needPerm(user, 'pv'); await needFunds(); return uncountedPvs(); });
+route('POST', '/funds/uncounted', async ({ user, body }) => {
+  needPerm(user, 'pv');
+  await needFunds();
+  const want = new Set(Array.isArray(body.pv_nos) ? body.pv_nos : []);
+  const docs = await q(`select key, value from settings where key like 'pvdoc:%'`);
+  let n = 0;
+  await tx(async (t) => {
+    for (const d of docs) {
+      const no = d.key.slice(PV_DOC.length);
+      if (!want.has(no)) continue;
+      let v = {}; try { v = JSON.parse(d.value).voucher || {}; } catch { continue; }
+      if (await pvToFunds(t, no, v, user)) n++;
+    }
+  });
+  return { counted: n };
 });
 
 // Work anniversaries: every active staff member with a joined date. Photos are small JPEGs kept in the
