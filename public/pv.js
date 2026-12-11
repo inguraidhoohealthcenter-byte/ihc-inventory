@@ -4,7 +4,7 @@ import { PV, PV_STYLES, PV_THEME } from './pv-template.js';
 import { zip, xmlEsc } from './xlsx.js';
 
 export const PV_FIXED = { activity: 'S027004018001001', costCentre: 'C16229999', fund: 'C-GOM', functArea: '1622', bizArea: '1622' };
-export const PV_TYPES = ['Budget', 'Petty Cash'];
+export const PV_TYPES = ['Budget', 'Petty Cash', 'Staff Fund'];
 
 // ---------------------------------------------------------------------------
 // Numbers to words: 1620.5 -> "One Thousand Six Hundred and Twenty Rufiyaa and Fifty Laari Only"

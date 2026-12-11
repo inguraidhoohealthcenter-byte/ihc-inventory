@@ -435,7 +435,13 @@ const NAV = [
     ['anniversaries', 'party-popper', 'Work anniversaries', null],
   ] },
   { group: 'Reports', items: [['reports', 'chart-column', 'Reports & analytics', 'reports']] },
-  { group: 'Finance', items: [['pv', 'receipt', 'Payment vouchers', 'pv']] },
+  { group: 'Finance', items: [
+    ['pv', 'receipt', 'Payment vouchers', 'pv'],
+    ['petty', 'wallet', 'Petty cash', 'pv'],
+    ['budget', 'landmark', 'Budget', 'pv'],
+    ['stafffund', 'piggy-bank', 'Staff fund', 'pv'],
+    ['finreport', 'file-bar-chart', 'Finance report', 'pv'],
+  ] },
   { group: 'Administration', items: [
     ['suppliers', 'truck', 'Suppliers', 'stock_view'],
     ['settings', 'settings', 'Settings & users', 'settings'],
@@ -1505,6 +1511,283 @@ PAGES.suppliers = async (view) => {
   const reload = async () => { await loadMeta(true); route(); };
   $('#add')?.addEventListener('click', () => supplierForm(null, reload));
   if (can('stock_manage')) $$('[data-id]', view).forEach((tr) => tr.onclick = () => supplierForm(meta.suppliers.find((s) => String(s.id) === tr.dataset.id), reload));
+};
+
+// ---------------------------------------------------------------------------
+// Finance: petty cash, budget, staff fund and the finance report.
+// Payment vouchers take their amount from the fund matching their Type (saved on the server).
+// ---------------------------------------------------------------------------
+const FUND_NAME = { petty: 'Petty cash', budget: 'Budget', staff: 'Staff fund' };
+const thisYear = () => +today().slice(0, 4);
+const monthLabel = (ym) => new Date(ym + '-01T00:00:00Z').toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+let glCache = null;
+const glList = async () => (glCache ||= (await GET('/pv/config')).gl_codes || []);
+const glOptions = (list, sel, blank = 'No GL code') => html`<option value="">${blank}</option>${list.map((g) => (typeof g === 'string' ? { code: g, name: '' } : g)).map((g) => html`<option value="${g.code}" ${g.code === sel ? raw('selected') : ''}>${g.code}${g.name ? ' — ' + g.name : ''}</option>`)}`;
+const finSetupMissing = (e) => /not set up yet/.test(e?.message || '');
+const finSetupNote = () => html`<div class="panel"><div class="panel-body"><b>Finance is almost ready.</b> The finance tables still need to be added to the database (run <code>supabase/funds.sql</code> once in Supabase). Payment vouchers keep working meanwhile.</div></div>`;
+
+// Add or change money in / money out by hand (voucher lines are changed from their voucher)
+async function fundEntryForm({ fund, direction, entry = null, staff = null }, onSaved) {
+  const e = entry || { date: today(), amount: '', description: '', gl_code: '', staff_id: '', period: today().slice(0, 7) };
+  const gls = await glList();
+  const dir = entry ? entry.direction : direction;
+  const title = `${entry ? 'Change' : dir === 'in' ? 'Money in' : 'Money out'} — ${FUND_NAME[fund]}`;
+  const m = modal(title, html`<form class="form-grid">
+    <div><label>Date *</label><input name="date" type="date" required value="${e.date}"></div>
+    <div><label>Amount (MVR) *</label><input name="amount" type="number" step="0.01" min="0.01" required value="${e.amount}"></div>
+    <div class="full"><label>Description</label><input name="description" maxlength="300" value="${e.description || ''}" placeholder="${dir === 'in' ? (fund === 'petty' ? 'e.g. Petty cash received from MOH' : 'e.g. Donation, fundraising') : 'e.g. Tea and refreshments for staff meeting'}"></div>
+    ${dir === 'out' ? html`<div class="full"><label>GL code</label><select name="gl_code">${glOptions(gls, e.gl_code)}</select></div>` : ''}
+    ${fund === 'staff' && dir === 'in' && staff ? html`<div><label>From staff member</label><select name="staff_id"><option value="">— Not a staff contribution —</option>${staff.map((x) => html`<option value="${x.id}" ${String(x.id) === String(e.staff_id) ? raw('selected') : ''}>${x.name}</option>`)}</select></div>
+      <div><label>For month</label><input name="period" type="month" value="${e.period || today().slice(0, 7)}"></div>` : ''}
+  </form>`, { foot: html`${entry ? html`<button class="btn danger" data-a="del" style="margin-right:auto">${icon('trash-2')} Delete</button>` : ''}<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
+  $('[data-a=c]', m.el).onclick = m.close;
+  $('[data-a=s]', m.el).onclick = (ev) => busy(ev.target, async () => {
+    const f = $('form', m.el); if (!f.reportValidity()) return;
+    const body = { ...formData(f), fund, direction: dir };
+    if (!body.staff_id) delete body.period;
+    if (entry) await PUT('/funds/entries/' + entry.id, body); else await POST('/funds/entries', body);
+    m.close(); toast('Saved', 'ok'); onSaved?.();
+  });
+  $('[data-a=del]', m.el)?.addEventListener('click', async () => {
+    if (!(await confirmBox('Delete entry', `Delete this ${fmtMoney(entry.amount)} entry from ${FUND_NAME[fund]}? This cannot be undone.`, 'Delete'))) return;
+    try { await api('DELETE', '/funds/entries/' + entry.id); m.close(); toast('Deleted', 'ok'); onSaved?.(); } catch (err) { toast(err.message, 'error'); }
+  });
+}
+
+// The entries table used on each fund page and in the report
+const ledgerHtml = (d, { fundCol = false, balance = true } = {}) => d.entries.length ? html`<div class="table-wrap"><table class="fin-ledger"><thead><tr>
+    <th>Date</th>${fundCol ? html`<th>Fund</th>` : ''}<th>Details</th><th>GL code</th><th>Voucher</th><th class="num">Money in</th><th class="num">Money out</th>${balance ? html`<th class="num">Balance</th>` : ''}</tr></thead><tbody>
+    ${balance && d.opening ? html`<tr class="fin-open"><td>${fmtDate(d.from)}</td>${fundCol ? html`<td></td>` : ''}<td colspan="4"><i>Balance brought forward</i></td><td></td><td class="num"><b>${fmtNum(d.opening)}</b></td></tr>` : ''}
+    ${d.entries.map((r) => html`<tr class="${r.pv_no ? '' : 'clickable'}" data-entry="${r.id}">
+      <td>${fmtDate(r.date)}</td>${fundCol ? html`<td>${FUND_NAME[r.fund]}</td>` : ''}
+      <td>${r.description || (r.pv_no ? '' : '—')}${r.staff_name ? html`<div class="muted small">${r.staff_name}${r.period ? ' · ' + monthLabel(r.period) : ''}</div>` : ''}</td>
+      <td>${r.gl_code ? html`${r.gl_code}<div class="muted small">${r.gl_name}</div>` : ''}</td>
+      <td>${r.pv_no ? html`<a href="#/pv?open=${encodeURIComponent(r.pv_no)}">${r.pv_no}</a>` : html`<span class="muted small">By hand</span>`}</td>
+      <td class="num fin-in">${r.direction === 'in' ? fmtNum(r.amount) : ''}</td><td class="num fin-out">${r.direction === 'out' ? fmtNum(r.amount) : ''}</td>
+      ${balance ? html`<td class="num"><b class="${r.balance < 0 ? 'fin-neg' : ''}">${fmtNum(r.balance)}</b></td>` : ''}</tr>`)}
+    </tbody><tfoot><tr><td colspan="${fundCol ? 5 : 4}"><b>Total</b></td><td class="num"><b>${fmtNum(d.money_in)}</b></td><td class="num"><b>${fmtNum(d.money_out)}</b></td>${balance ? html`<td class="num"><b>${fmtNum(d.closing)}</b></td>` : ''}</tr></tfoot></table></div>`
+  : html`<div class="panel-body muted">No entries for these dates.</div>`;
+const ledgerXlsx = (d, title, file, { fundCol = false } = {}) => downloadXLSX(file,
+  ['Date', ...(fundCol ? ['Fund'] : []), 'Details', 'Staff', 'GL code', 'GL name', 'Voucher', 'Money in', 'Money out', 'Balance'],
+  [...(d.opening ? [[d.from, ...(fundCol ? [''] : []), 'Balance brought forward', '', '', '', '', '', '', d.opening]] : []),
+    ...d.entries.map((r) => [r.date, ...(fundCol ? [FUND_NAME[r.fund]] : []), r.description || '', r.staff_name ? `${r.staff_name}${r.period ? ' (' + monthLabel(r.period) + ')' : ''}` : '', r.gl_code || '', r.gl_name || '', r.pv_no || 'By hand',
+      r.direction === 'in' ? r.amount : '', r.direction === 'out' ? r.amount : '', r.balance])],
+  { title, subtitle: `${fmtDate(d.from)} to ${fmtDate(d.to)} · Money in ${fmtMoney(d.money_in)} · Money out ${fmtMoney(d.money_out)} · Balance ${fmtMoney(d.closing)}`, sheet: 'Entries', totals: ['Money in', 'Money out'], text: ['GL code', 'Voucher'] });
+
+// Count vouchers saved before the funds existed (only when the person asks)
+const uncountedNote = (list) => list?.length ? html`<div class="panel fin-note"><div class="panel-body">${icon('info')} <span><b>${list.length} saved voucher${list.length === 1 ? ' is' : 's are'} not counted in the funds yet</b> (saved before the funds were added): ${list.slice(0, 6).map((x) => x.pv_no).join(', ')}${list.length > 6 ? '…' : ''}.</span><button class="btn small" id="finCount">Choose which to count</button></div></div>` : '';
+function wireUncounted(view, list, reload) {
+  $('#finCount', view)?.addEventListener('click', () => {
+    const m = modal('Count earlier vouchers', html`<p class="small muted">Tick the vouchers whose amount should be taken from their fund now. Leave out any that were already paid before you entered the opening balance.</p>
+      <div class="table-wrap"><table><thead><tr><th></th><th>PV number</th><th>Date</th><th>Type</th><th>Vendor</th><th class="num">Amount</th></tr></thead><tbody>
+      ${list.map((x) => html`<tr><td><input type="checkbox" data-pv="${x.pv_no}" checked></td><td>${x.pv_no}</td><td>${x.date ? fmtDate(x.date) : ''}</td><td>${x.type}</td><td>${x.vendor}</td><td class="num">${fmtNum(x.total)}</td></tr>`)}</tbody></table></div>`,
+      { wide: true, foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Count ticked vouchers</button>` });
+    $('[data-a=c]', m.el).onclick = m.close;
+    $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
+      const pv_nos = $$('[data-pv]', m.el).filter((c) => c.checked).map((c) => c.dataset.pv);
+      const r = await POST('/funds/uncounted', { pv_nos }); m.close(); toast(`${r.counted} voucher${r.counted === 1 ? '' : 's'} counted`, 'ok'); reload();
+    });
+  });
+}
+const yearStart = () => today().slice(0, 4) + '-01-01';
+
+// One page for petty cash and the staff fund ledgers (money in / out / running balance)
+async function fundPage(view, query, fund) {
+  const from = query.get('from') || yearStart(), to = query.get('to') || today();
+  let d, sum;
+  try { [d, sum] = await Promise.all([GET(`/funds/entries?fund=${fund}&from=${from}&to=${to}`), GET('/funds/summary')]); }
+  catch (e) { if (finSetupMissing(e)) { view.innerHTML = html`<div class="page-head"><h1>${FUND_NAME[fund]}</h1></div>${finSetupNote()}`.s; return null; } throw e; }
+  const bal = sum[fund].balance, low = fund === 'petty' && sum.config.petty_low && bal < sum.config.petty_low;
+  return { d, sum, from, to, bal, low };
+}
+
+PAGES.petty = async (view, { query }) => {
+  const r = await fundPage(view, query, 'petty'); if (!r) return;
+  const { d, sum, from, to, bal, low } = r;
+  view.innerHTML = html`<div class="page-head"><div><h1>Petty cash</h1><div class="muted small">Money received and spent. Petty Cash payment vouchers are taken off automatically.</div></div><span class="spacer"></span>
+      <button class="btn" data-io="out">${icon('arrow-up-from-line')} Money out</button><button class="btn primary" data-io="in">${icon('arrow-down-to-line')} Money in</button></div>
+    <div class="fin-cards">
+      <div class="fin-card big ${bal < 0 || low ? 'warn' : ''}"><span>Balance now</span><b>${fmtMoney(bal)}</b>${low ? html`<small>${icon('triangle-alert')} Below ${fmtMoney(sum.config.petty_low)}</small>` : bal < 0 ? html`<small>Spent more than received</small>` : html`<small>Received ${fmtMoney(sum.petty.money_in)} · spent ${fmtMoney(sum.petty.money_out)} in total</small>`}</div>
+      <div class="fin-card"><span>In, ${fmtDate(from)} – ${fmtDate(to)}</span><b class="fin-in">${fmtMoney(d.money_in)}</b></div>
+      <div class="fin-card"><span>Out, ${fmtDate(from)} – ${fmtDate(to)}</span><b class="fin-out">${fmtMoney(d.money_out)}</b></div>
+    </div>
+    ${uncountedNote(sum.uncounted.filter((x) => /petty/i.test(x.type)))}
+    <div class="panel"><div class="panel-head"><h2>${icon('history')} Entries</h2><span class="spacer"></span>${finDates(from, to)}
+      <button class="btn small" id="finXls">${icon('file-spreadsheet')} Excel</button><button class="btn small" id="finLow" title="Warn when the balance is low">${icon('bell')} Low balance alert</button></div>
+      ${ledgerHtml(d)}</div>`.s;
+  cardify(view);
+  wireFund(view, 'petty', d, from, to, () => route());
+  wireUncounted(view, sum.uncounted.filter((x) => /petty/i.test(x.type)), () => route());
+  $('#finLow', view).onclick = async () => {
+    const m = modal('Low balance alert', html`<form class="form-grid"><div class="full"><label>Warn when petty cash is below (MVR)</label><input name="petty_low" type="number" min="0" step="0.01" value="${sum.config.petty_low || ''}" placeholder="e.g. 1000"></div></form>`,
+      { foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
+    $('[data-a=c]', m.el).onclick = m.close;
+    $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => { await PUT('/funds/config', { petty_low: $('[name=petty_low]', m.el).value || 0 }); m.close(); route(); });
+  };
+};
+const finDates = (from, to) => html`<span class="fin-dates"><input type="date" id="finFrom" value="${from}"><span class="muted">to</span><input type="date" id="finTo" value="${to}"></span>`;
+function wireFund(view, fund, d, from, to, reload, staff = null) {
+  const go = () => { const p = new URLSearchParams(location.hash.split('?')[1] || ''); p.set('from', $('#finFrom', view).value || from); p.set('to', $('#finTo', view).value || to); location.hash = `#/${location.hash.slice(2).split('?')[0]}?${p}`; };
+  $('#finFrom', view)?.addEventListener('change', go); $('#finTo', view)?.addEventListener('change', go);
+  $$('[data-io]', view).forEach((b) => b.onclick = () => fundEntryForm({ fund, direction: b.dataset.io, staff }, reload));
+  $$('[data-entry]', view).forEach((tr) => { const e = d.entries.find((x) => String(x.id) === tr.dataset.entry); if (e && !e.pv_no) tr.onclick = () => fundEntryForm({ fund: fund || e.fund, entry: e, staff }, reload); });
+  $('#finXls', view)?.addEventListener('click', () => ledgerXlsx(d, `${FUND_NAME[fund]} — entries`, `ihc-${fund}-${from}-to-${to}.xlsx`));
+}
+
+PAGES.budget = async (view, { query }) => {
+  const year = +(query.get('year') || thisYear());
+  let b, gls, sum;
+  try { [b, gls, sum] = await Promise.all([GET('/funds/budget?year=' + year), glList(), GET('/funds/summary?year=' + year)]); }
+  catch (e) { if (finSetupMissing(e)) { view.innerHTML = html`<div class="page-head"><h1>Budget</h1></div>${finSetupNote()}`.s; return; } throw e; }
+  const pct = (r) => (r.allocated > 0 ? Math.round((r.spent / r.allocated) * 100) : r.spent > 0 ? 100 : 0);
+  const years = [...new Set([thisYear() - 2, thisYear() - 1, thisYear(), thisYear() + 1, year])].sort();
+  view.innerHTML = html`<div class="page-head"><div><h1>Budget ${year}</h1><div class="muted small">Budget for each GL code. Budget payment vouchers are taken off their GL code automatically.</div></div><span class="spacer"></span>
+      <select id="budYear" style="width:auto">${years.map((y) => html`<option ${y === year ? raw('selected') : ''}>${y}</option>`)}</select>
+      <button class="btn primary" id="budAdd">${icon('plus')} Set budget for a GL code</button></div>
+    <div class="fin-cards">
+      <div class="fin-card"><span>Budget ${year}</span><b>${fmtMoney(b.allocated)}</b></div>
+      <div class="fin-card"><span>Spent</span><b class="fin-out">${fmtMoney(b.spent)}</b><small>${b.allocated ? Math.round((b.spent / b.allocated) * 100) + '% used' : ''}</small></div>
+      <div class="fin-card big ${b.remaining < 0 ? 'warn' : ''}"><span>Remaining</span><b>${fmtMoney(b.remaining)}</b></div>
+    </div>
+    ${uncountedNote(sum.uncounted.filter((x) => /budget/i.test(x.type)))}
+    <div class="panel"><div class="panel-head"><h2>${icon('landmark')} By GL code</h2><span class="spacer"></span><button class="btn small" id="budXls">${icon('file-spreadsheet')} Excel</button></div>
+      ${b.rows.length ? html`<div class="table-wrap"><table class="fin-budget"><thead><tr><th>GL code</th><th class="num">Budget</th><th class="num">Spent</th><th class="num">Remaining</th><th style="width:22%">Used</th><th></th></tr></thead><tbody>
+      ${b.rows.map((r) => html`<tr><td><b>${r.gl_code || '—'}</b><div class="muted small">${r.name}${r.note ? ' · ' + r.note : ''}</div></td>
+        <td class="num">${fmtNum(r.allocated)}</td><td class="num">${fmtNum(r.spent)}${r.vouchers ? html`<div class="muted small">${r.vouchers} PV${r.vouchers === 1 ? '' : 's'}</div>` : ''}</td>
+        <td class="num"><b class="${r.remaining < 0 ? 'fin-neg' : ''}">${fmtNum(r.remaining)}</b></td>
+        <td><div class="fin-bar ${pct(r) >= 100 ? 'over' : pct(r) >= 80 ? 'near' : ''}"><i style="width:${Math.min(100, pct(r))}%"></i></div><span class="small muted">${r.allocated ? pct(r) + '%' : r.spent ? 'No budget set' : ''}</span></td>
+        <td class="fin-acts"><button class="btn small" data-gl-edit="${r.gl_code}" title="Change budget">${icon('pencil')}</button><button class="btn small" data-gl-view="${r.gl_code}" title="Vouchers">${icon('eye')}</button></td></tr>`)}
+      </tbody><tfoot><tr><td><b>Total</b></td><td class="num"><b>${fmtNum(b.allocated)}</b></td><td class="num"><b>${fmtNum(b.spent)}</b></td><td class="num"><b>${fmtNum(b.remaining)}</b></td><td colspan="2"></td></tr></tfoot></table></div>`
+      : html`<div class="panel-body muted">No budget set for ${year} yet. Press <b>Set budget for a GL code</b> to add the amount given for each GL code.</div>`}</div>`.s;
+  cardify(view);
+  $('#budYear', view).onchange = (e) => { location.hash = '#/budget?year=' + e.target.value; };
+  const edit = (gl) => {
+    const cur = b.rows.find((r) => r.gl_code === gl);
+    const m = modal(gl ? `Budget ${year} — ${gl}` : `Set budget for ${year}`, html`<form class="form-grid">
+      <div class="full"><label>GL code *</label><select name="gl_code" required ${gl ? raw('disabled') : ''}>${glOptions(gls, gl, '— Choose —')}</select></div>
+      <div><label>Budget for ${year} (MVR) *</label><input name="amount" type="number" min="0" step="0.01" required value="${cur ? cur.allocated : ''}"></div>
+      <div><label>Note</label><input name="note" maxlength="200" value="${cur?.note || ''}" placeholder="e.g. Approved budget, supplementary"></div>
+    </form>`, { foot: html`${cur && cur.allocated ? html`<button class="btn danger" data-a="del" style="margin-right:auto">${icon('trash-2')} Remove</button>` : ''}<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
+    $('[data-a=c]', m.el).onclick = m.close;
+    $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
+      const f = $('form', m.el); if (!f.reportValidity()) return;
+      const fd = formData(f); await PUT('/funds/budget', { year, gl_code: gl || fd.gl_code, amount: fd.amount, note: fd.note }); m.close(); toast('Budget saved', 'ok'); route();
+    });
+    $('[data-a=del]', m.el)?.addEventListener('click', async () => {
+      if (!(await confirmBox('Remove budget', `Remove the ${year} budget for ${gl}? Vouchers already paid stay as they are.`, 'Remove'))) return;
+      await api('DELETE', `/funds/budget?year=${year}&gl=${encodeURIComponent(gl)}`); m.close(); route();
+    });
+  };
+  $('#budAdd', view).onclick = () => edit(null);
+  $$('[data-gl-edit]', view).forEach((x) => x.onclick = () => edit(x.dataset.glEdit));
+  $$('[data-gl-view]', view).forEach((x) => x.onclick = async () => {
+    const d = await GET(`/funds/entries?fund=budget&from=${year}-01-01&to=${year}-12-31&gl=${encodeURIComponent(x.dataset.glView)}`);
+    const r = b.rows.find((y) => y.gl_code === x.dataset.glView);
+    const m = modal(`${x.dataset.glView} ${r?.name ? '— ' + r.name : ''} · ${year}`, html`<div class="muted small" style="margin-bottom:8px">Budget ${fmtMoney(r?.allocated)} · spent ${fmtMoney(r?.spent)} · remaining ${fmtMoney(r?.remaining)}</div>${ledgerHtml(d, { balance: false })}`, { wide: true });
+    cardify(m.el);
+  });
+  wireUncounted(view, sum.uncounted.filter((x) => /budget/i.test(x.type)), () => route());
+  $('#budXls', view).onclick = () => downloadXLSX(`ihc-budget-${year}.xlsx`, ['GL code', 'GL name', 'Budget', 'Spent', 'Remaining', 'Used %', 'Vouchers', 'Note'],
+    b.rows.map((r) => [r.gl_code, r.name, r.allocated, r.spent, r.remaining, r.allocated ? Math.round((r.spent / r.allocated) * 1000) / 10 : '', r.vouchers, r.note]),
+    { title: `Budget ${year} — by GL code`, subtitle: `Budget ${fmtMoney(b.allocated)} · spent ${fmtMoney(b.spent)} · remaining ${fmtMoney(b.remaining)}`, sheet: `Budget ${year}`, totals: ['Budget', 'Spent', 'Remaining', 'Vouchers'], text: ['GL code'] });
+};
+
+PAGES.stafffund = async (view, { query }) => {
+  const month = query.get('month') || today().slice(0, 7), year = +month.slice(0, 4);
+  const r = await fundPage(view, query, 'staff'); if (!r) return;
+  const { d, sum, from, to, bal } = r;
+  const st = await GET('/funds/staff?year=' + year);
+  const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`);
+  const monthly = st.config.staff_monthly;
+  const paidCount = st.staff.filter((s) => s.paid[month]).length;
+  const collected = st.staff.reduce((a, s) => a + (s.paid[month] || 0), 0);
+  view.innerHTML = html`<div class="page-head"><div><h1>Staff fund</h1><div class="muted small">Staff contributions and spending. Staff Fund payment vouchers are taken off automatically.</div></div><span class="spacer"></span>
+      <button class="btn" data-io="out">${icon('arrow-up-from-line')} Money out</button><button class="btn" data-io="in">${icon('arrow-down-to-line')} Other money in</button></div>
+    <div class="fin-cards">
+      <div class="fin-card big ${bal < 0 ? 'warn' : ''}"><span>Balance now</span><b>${fmtMoney(bal)}</b><small>Received ${fmtMoney(sum.staff.money_in)} · spent ${fmtMoney(sum.staff.money_out)} in total</small></div>
+      <div class="fin-card"><span>${monthLabel(month)}</span><b class="fin-in">${fmtMoney(collected)}</b><small>${paidCount} of ${st.staff.length} paid</small></div>
+      <div class="fin-card"><span>Monthly contribution</span><b>${monthly ? fmtMoney(monthly) : '—'}</b><small><a href="#" id="sfMonthly">Change</a></small></div>
+    </div>
+    ${uncountedNote(sum.uncounted.filter((x) => /staff/i.test(x.type)))}
+    <div class="panel"><div class="panel-head"><h2>${icon('users')} Contributions — ${monthLabel(month)}</h2><span class="spacer"></span>
+        <input type="month" id="sfMonth" value="${month}" style="width:auto"><button class="btn small" id="sfAll">${icon('check')} Everyone paid ${monthly ? fmtMoney(monthly) : ''}</button></div>
+      <div class="table-wrap"><table class="fin-contrib"><thead><tr><th>Staff</th><th class="num">Paid for ${monthLabel(month)} (MVR)</th><th>Status</th></tr></thead><tbody>
+      ${st.staff.map((s) => html`<tr><td><b>${s.name}</b><div class="muted small">${s.designation}</div></td>
+        <td class="num"><input type="number" min="0" step="0.01" class="sf-amt" data-staff="${s.id}" value="${s.paid[month] || ''}" placeholder="${monthly || '0.00'}"></td>
+        <td>${s.paid[month] ? html`<span class="badge ok">Paid</span>` : html`<span class="badge">Not paid</span>`}</td></tr>`)}
+      </tbody></table></div>
+      <div class="panel-body fin-save"><label class="small">Date received <input type="date" id="sfDate" value="${today()}" style="width:auto"></label><button class="btn primary" id="sfSave">${icon('save')} Save contributions</button></div></div>
+    <div class="panel"><div class="panel-head"><h2>${icon('calendar-range')} Who has paid — ${year}</h2><span class="spacer"></span><button class="btn small" id="sfYearXls">${icon('file-spreadsheet')} Excel</button></div>
+      <div class="table-wrap"><table class="fin-year"><thead><tr><th>Staff</th>${months.map((m) => html`<th class="num">${new Date(m + '-01T00:00:00Z').toLocaleDateString('en-GB', { month: 'short', timeZone: 'UTC' })}</th>`)}<th class="num">Total</th></tr></thead><tbody>
+      ${st.staff.map((s) => html`<tr><td>${s.name}</td>${months.map((m) => html`<td class="num ${s.paid[m] ? 'fin-paid' : ''}">${s.paid[m] ? fmtNum(s.paid[m], 0) : ''}</td>`)}<td class="num"><b>${fmtNum(Object.values(s.paid).reduce((a, x) => a + x, 0))}</b></td></tr>`)}
+      </tbody></table></div></div>
+    <div class="panel"><div class="panel-head"><h2>${icon('history')} Entries</h2><span class="spacer"></span>${finDates(from, to)}<button class="btn small" id="finXls">${icon('file-spreadsheet')} Excel</button></div>${ledgerHtml(d)}</div>`.s;
+  cardify(view);
+  wireFund(view, 'staff', d, from, to, () => route(), st.staff);
+  wireUncounted(view, sum.uncounted.filter((x) => /staff/i.test(x.type)), () => route());
+  $('#sfMonth', view).onchange = (e) => { const p = new URLSearchParams(location.hash.split('?')[1] || ''); p.set('month', e.target.value); location.hash = '#/stafffund?' + p; };
+  $('#sfAll', view).onclick = () => { if (!monthly) { toast('Set the monthly contribution first', 'error'); return; } $$('.sf-amt', view).forEach((i) => { if (!i.value) i.value = monthly; }); };
+  $('#sfSave', view).onclick = (e) => busy(e.currentTarget, async () => {
+    const items = $$('.sf-amt', view).map((i) => ({ staff_id: +i.dataset.staff, amount: i.value || 0 }))
+      .filter((it) => Number(it.amount || 0) !== Number(st.staff.find((s) => s.id === it.staff_id).paid[month] || 0));
+    if (!items.length) { toast('Nothing changed', 'ok'); return; }
+    await POST('/funds/staff', { period: month, date: $('#sfDate', view).value, items }); toast(`${monthLabel(month)} contributions saved`, 'ok'); route();
+  });
+  $('#sfMonthly', view).onclick = (e) => {
+    e.preventDefault();
+    const m = modal('Monthly contribution', html`<form class="form-grid"><div class="full"><label>Each staff member pays (MVR a month)</label><input name="staff_monthly" type="number" min="0" step="0.01" value="${monthly || ''}"></div></form>`,
+      { foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
+    $('[data-a=c]', m.el).onclick = m.close;
+    $('[data-a=s]', m.el).onclick = (ev) => busy(ev.target, async () => { await PUT('/funds/config', { staff_monthly: $('[name=staff_monthly]', m.el).value || 0 }); m.close(); route(); });
+  };
+  $('#sfYearXls', view).onclick = () => downloadXLSX(`ihc-staff-fund-contributions-${year}.xlsx`, ['Staff', 'Designation', ...months.map(monthLabel), 'Total'],
+    st.staff.map((s) => [s.name, s.designation, ...months.map((m) => s.paid[m] || ''), Object.values(s.paid).reduce((a, x) => a + x, 0)]),
+    { title: `Staff fund contributions — ${year}`, subtitle: monthly ? `Monthly contribution ${fmtMoney(monthly)}` : '', sheet: `Contributions ${year}`, totals: [...months.map(monthLabel), 'Total'] });
+};
+
+PAGES.finreport = async (view, { query }) => {
+  const from = query.get('from') || yearStart(), to = query.get('to') || today();
+  let all, sp, st, bud;
+  try {
+    [all, sp, st, bud] = await Promise.all([GET(`/funds/entries?from=${from}&to=${to}`), GET(`/funds/entries?fund=petty&from=${from}&to=${to}`),
+      GET(`/funds/entries?fund=staff&from=${from}&to=${to}`), GET('/funds/budget?year=' + to.slice(0, 4))]);
+  } catch (e) { if (finSetupMissing(e)) { view.innerHTML = html`<div class="page-head"><h1>Finance report</h1></div>${finSetupNote()}`.s; return; } throw e; }
+  const budOut = all.entries.filter((r) => r.fund === 'budget' && r.direction === 'out').reduce((a, r) => a + r.amount, 0);
+  // spending by GL code across the funds
+  const byGl = new Map();
+  for (const r of all.entries.filter((x) => x.direction === 'out')) {
+    const k = r.gl_code || '';
+    const o = byGl.get(k) || { gl: k, name: r.gl_name || '', petty: 0, budget: 0, staff: 0 };
+    o[r.fund] += r.amount; byGl.set(k, o);
+  }
+  const gl = [...byGl.values()].sort((a, b) => a.gl.localeCompare(b.gl));
+  // vouchers in the period
+  const pvMap = new Map();
+  for (const r of all.entries.filter((x) => x.pv_no)) { const o = pvMap.get(r.pv_no) || { pv_no: r.pv_no, date: r.date, fund: r.fund, details: r.description || '', gls: [], amount: 0 }; o.amount += r.amount; if (r.gl_code) o.gls.push(r.gl_code); pvMap.set(r.pv_no, o); }
+  const pvs = [...pvMap.values()].sort((a, b) => a.pv_no.localeCompare(b.pv_no, undefined, { numeric: true }));
+  const row = (name, d) => html`<tr><td><b>${name}</b></td><td class="num">${fmtNum(d.opening)}</td><td class="num fin-in">${fmtNum(d.money_in)}</td><td class="num fin-out">${fmtNum(d.money_out)}</td><td class="num"><b>${fmtNum(d.closing)}</b></td></tr>`;
+  view.innerHTML = html`<div class="page-head"><div><h1>Finance report</h1><div class="muted small">Petty cash, budget and staff fund for the dates you choose</div></div><span class="spacer"></span>${finDates(from, to)}
+      <span class="btn-row"><button class="btn small" data-x="sum">${icon('file-spreadsheet')} Summary</button><button class="btn small" data-x="gl">${icon('file-spreadsheet')} By GL code</button><button class="btn small" data-x="all">${icon('file-spreadsheet')} All entries</button></span></div>
+    <div class="panel"><div class="panel-head"><h2>${icon('wallet')} Summary</h2></div><div class="table-wrap"><table><thead><tr><th>Fund</th><th class="num">Opening</th><th class="num">Money in</th><th class="num">Money out</th><th class="num">Closing</th></tr></thead><tbody>
+      ${row('Petty cash', sp)}${row('Staff fund', st)}
+      <tr><td><b>Budget ${to.slice(0, 4)}</b><div class="muted small">Budget ${fmtMoney(bud.allocated)} for the year</div></td><td class="num">—</td><td class="num">—</td><td class="num fin-out">${fmtNum(budOut)}</td><td class="num"><b>${fmtNum(bud.remaining)}</b><div class="muted small">remaining for the year</div></td></tr>
+    </tbody></table></div></div>
+    <div class="panel"><div class="panel-head"><h2>${icon('chart-column')} Spending by GL code</h2></div>${gl.length ? html`<div class="table-wrap"><table><thead><tr><th>GL code</th><th class="num">Petty cash</th><th class="num">Budget</th><th class="num">Staff fund</th><th class="num">Total</th></tr></thead><tbody>
+      ${gl.map((g) => html`<tr><td><b>${g.gl || '—'}</b><div class="muted small">${g.name}</div></td><td class="num">${g.petty ? fmtNum(g.petty) : ''}</td><td class="num">${g.budget ? fmtNum(g.budget) : ''}</td><td class="num">${g.staff ? fmtNum(g.staff) : ''}</td><td class="num"><b>${fmtNum(g.petty + g.budget + g.staff)}</b></td></tr>`)}
+      </tbody></table></div>` : html`<div class="panel-body muted">No spending in these dates.</div>`}</div>
+    <div class="panel"><div class="panel-head"><h2>${icon('receipt')} Payment vouchers (${pvs.length})</h2></div>${pvs.length ? html`<div class="table-wrap"><table><thead><tr><th>PV number</th><th>Date</th><th>Fund</th><th>Details</th><th>GL code</th><th class="num">Amount (MVR)</th></tr></thead><tbody>
+      ${pvs.map((p) => html`<tr><td><a href="#/pv?open=${encodeURIComponent(p.pv_no)}">${p.pv_no}</a></td><td>${fmtDate(p.date)}</td><td>${FUND_NAME[p.fund]}</td><td>${p.details}</td><td>${p.gls.join(', ')}</td><td class="num">${fmtNum(p.amount)}</td></tr>`)}
+      </tbody><tfoot><tr><td colspan="5"><b>Total</b></td><td class="num"><b>${fmtNum(pvs.reduce((a, p) => a + p.amount, 0))}</b></td></tr></tfoot></table></div>` : html`<div class="panel-body muted">No payment vouchers in these dates.</div>`}</div>
+    <div class="panel"><div class="panel-head"><h2>${icon('history')} All entries</h2></div>${ledgerHtml(all, { fundCol: true, balance: false })}</div>`.s;
+  cardify(view);
+  wireFund(view, null, all, from, to, () => route());
+  const sub = `${fmtDate(from)} to ${fmtDate(to)}`;
+  $('[data-x=sum]', view).onclick = () => downloadXLSX(`ihc-finance-summary-${from}-to-${to}.xlsx`, ['Fund', 'Opening', 'Money in', 'Money out', 'Closing'],
+    [['Petty cash', sp.opening, sp.money_in, sp.money_out, sp.closing], ['Staff fund', st.opening, st.money_in, st.money_out, st.closing], [`Budget ${to.slice(0, 4)} (closing = remaining for the year)`, '', '', budOut, bud.remaining]],
+    { title: 'Finance report — summary', subtitle: sub, sheet: 'Summary' });
+  $('[data-x=gl]', view).onclick = () => downloadXLSX(`ihc-finance-by-gl-${from}-to-${to}.xlsx`, ['GL code', 'GL name', 'Petty cash', 'Budget', 'Staff fund', 'Total'],
+    gl.map((g) => [g.gl, g.name, g.petty, g.budget, g.staff, g.petty + g.budget + g.staff]), { title: 'Spending by GL code', subtitle: sub, sheet: 'By GL code', totals: ['Petty cash', 'Budget', 'Staff fund', 'Total'], text: ['GL code'] });
+  $('[data-x=all]', view).onclick = () => ledgerXlsx(all, 'Finance — all entries', `ihc-finance-entries-${from}-to-${to}.xlsx`, { fundCol: true });
 };
 
 // ---------------------------------------------------------------------------
@@ -3319,7 +3602,7 @@ function saveBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 
-PAGES.pv = async (view) => {
+PAGES.pv = async (view, ctx = {}) => {
   if (!can('pv')) throw new Error('You do not have access to payment vouchers');
   const [lib, cfg0, hist0] = await Promise.all([loadPv(), GET('/pv/config'), GET('/pv/history').catch(() => null)]);
   let cfg = cfg0;
@@ -3344,7 +3627,7 @@ PAGES.pv = async (view) => {
       <div class="pv-layout">
         <div class="pv-form">
           <div class="panel"><div class="panel-head"><h2>${icon('receipt')} Voucher</h2></div><div class="panel-body form-grid">
-            <div><label>Type</label><select data-f="type">${lib.PV_TYPES.map((x) => html`<option ${x === v.type ? raw('selected') : ''}>${x}</option>`)}</select></div>
+            <div><label>Type</label><select data-f="type">${lib.PV_TYPES.map((x) => html`<option ${x === v.type ? raw('selected') : ''}>${x}</option>`)}</select><div class="field-hint" id="pvFund"></div></div>
             <div><label>PV number</label><input data-f="pvNo" value="${v.pvNo}" maxlength="60">
               <div class="field-hint">${v.pvAuto ? html`Next after the latest (${cfg.latest || 'none yet'})` : html`Typed by hand · <a href="#" id="pvAuto">use next number</a>`}</div></div>
             <div><label>Date</label><input type="date" data-f="date" value="${v.date}"><div class="field-hint">Today by default — change if needed</div></div>
@@ -3399,6 +3682,7 @@ PAGES.pv = async (view) => {
     drawHist();
     wire();
     preview();
+    fundHint();
   };
   // ----- PV history -----
   const loadHist = async () => { try { hist = await GET('/pv/history'); } catch { /* keep what we have */ } drawHist(); };
@@ -3493,11 +3777,28 @@ PAGES.pv = async (view) => {
     }
     cfg = r.config; v.pvNo = body.pv_no; v.savedNo = body.pv_no; v.pvAuto = false; saveDraft();
     hist = [r.saved, ...(hist || []).filter((h) => h.pv_no !== body.pv_no)];
+    if (r.funded) { funds = null; toast(`${fmtMoney(r.funded.total)} taken from ${FUND_NAME[r.funded.fund]}`, 'ok'); }
     return true;
+  };
+  // Which fund pays this voucher, and how much is left there
+  let funds = null;
+  const fundHint = async () => {
+    const el = $('#pvFund', view); if (!el) return;
+    try { funds ||= await GET('/funds/summary?year=' + yearOf(v.date)); } catch { el.textContent = ''; return; }
+    const type = String(v.type || '').toLowerCase();
+    let msg = '';
+    if (type === 'petty cash') msg = html`Paid from petty cash · balance ${fmtMoney(funds.petty.balance)}`;
+    else if (type === 'staff fund') msg = html`Paid from the staff fund · balance ${fmtMoney(funds.staff.balance)}`;
+    else if (type === 'budget') {
+      const gls = [...new Set(v.lines.map((l) => l.gl).filter(Boolean))];
+      const rows = gls.map((g) => funds.budget.rows.find((r) => r.gl_code === g) || { gl_code: g, remaining: 0, allocated: 0 });
+      msg = gls.length ? html`Budget ${funds.budget.year} left: ${rows.map((r) => html`<b class="${r.remaining < 0 ? 'fin-neg' : ''}">${r.gl_code} ${fmtMoney(r.remaining)}</b>${r.allocated ? '' : ' (no budget set)'}`).map((x) => x.s).join(' · ')}` : html`Paid from the budget of each GL code`;
+    }
+    el.innerHTML = typeof msg === 'string' ? msg : msg.s;
   };
   let prevTimer;
   const preview = () => { clearTimeout(prevTimer); prevTimer = setTimeout(async () => { await lib.loadPvFonts(); const box = $('#pvPrev', view); if (!box) return; box.innerHTML = ''; const cv = lib.pvCanvas(v, 1.5); cv.style.width = '100%'; cv.style.height = 'auto'; box.appendChild(cv); }, 250); };
-  const soft = () => { saveDraft(); preview(); const tt = lib.pvTotals(v); const big = $('.pv-big strong', view); if (big) big.textContent = 'MVR ' + money(tt.mvr); const tot = $('.pv-total strong', view); if (tot) tot.textContent = 'MVR ' + money(tt.mvr); const w = $('.pv-words', view); if (w) w.textContent = lib.amountWords(tt.mvr); };
+  const soft = () => { saveDraft(); preview(); fundHint(); const tt = lib.pvTotals(v); const big = $('.pv-big strong', view); if (big) big.textContent = 'MVR ' + money(tt.mvr); const tot = $('.pv-total strong', view); if (tot) tot.textContent = 'MVR ' + money(tt.mvr); const w = $('.pv-words', view); if (w) w.textContent = lib.amountWords(tt.mvr); };
   const addGl = () => new Promise((resolve) => {
     const m = modal('Add GL code', html`<form class="form-grid"><div class="full"><label>New GL code</label><input name="gl" inputmode="numeric" pattern="[0-9]{3,12}" required placeholder="e.g. 222010"></div></form>`,
       { foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Add</button>` });
@@ -3584,6 +3885,8 @@ PAGES.pv = async (view) => {
     });
   };
   draw();
+  const openNo = ctx.query?.get?.('open');
+  if (openNo) openSaved(openNo);
 };
 
 PAGES.account = async (view) => {

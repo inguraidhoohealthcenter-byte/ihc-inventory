@@ -983,3 +983,34 @@ a.list-row:hover { background: var(--hover); text-decoration: none; }
 .anv-banner > svg.i:first-child { color: #B45309; width: 22px; height: 22px; flex: none; }
 .anv-banner span { flex: 1; }
 :root[data-theme=dark] .anv-banner { color: #04403B; }
+
+/* ----- Finance: petty cash, budget, staff fund ----- */
+.fin-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 18px; }
+.fin-card { background: var(--surface, #fff); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; display: flex; flex-direction: column; gap: 4px; }
+.fin-card span { font-size: .8rem; color: var(--muted); font-weight: 600; }
+.fin-card b { font-size: 1.45rem; letter-spacing: -.01em; }
+.fin-card small { color: var(--muted); font-size: .78rem; display: inline-flex; gap: 4px; align-items: center; }
+.fin-card.big { background: linear-gradient(135deg, var(--primary), var(--secondary)); color: #fff; border: 0; }
+.fin-card.big span, .fin-card.big small { color: rgba(255,255,255,.85); }
+.fin-card.big b { font-size: 1.8rem; }
+.fin-card.big.warn { background: linear-gradient(135deg, #9A3412, #DC2626); }
+.fin-in { color: #047857; }
+.fin-out { color: #B91C1C; }
+.fin-card.big .fin-in, .fin-card.big .fin-out { color: #fff; }
+.fin-neg { color: #DC2626; }
+.fin-ledger tr.fin-open td { background: var(--hover, #f8fafc); }
+.fin-ledger tfoot td, .fin-budget tfoot td { border-top: 2px solid var(--border); }
+.fin-bar { height: 8px; border-radius: 6px; background: var(--hover, #eef2f6); overflow: hidden; margin-bottom: 3px; }
+.fin-bar i { display: block; height: 100%; background: var(--secondary); border-radius: 6px; }
+.fin-bar.near i { background: #F59E0B; }
+.fin-bar.over i { background: #DC2626; }
+.fin-acts { white-space: nowrap; text-align: right; }
+.fin-acts .btn + .btn { margin-left: 4px; }
+.fin-dates { display: inline-flex; align-items: center; gap: 6px; }
+.fin-dates input { width: auto; height: 36px; }
+.fin-note .panel-body { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.fin-note .panel-body > span { flex: 1; min-width: 240px; }
+.fin-contrib .sf-amt { width: 130px; text-align: right; margin-left: auto; display: block; }
+.fin-save { display: flex; gap: 12px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.fin-year td, .fin-year th { padding-left: 6px; padding-right: 6px; font-size: .82rem; }
+.fin-year td.fin-paid { background: rgba(16,185,129,.12); color: #047857; font-weight: 600; }
