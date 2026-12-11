@@ -77,81 +77,110 @@ function wrap(g, text, maxW) {
   return lines;
 }
 
-// The greeting card (1080 × 1350, good for WhatsApp and Viber)
-export async function annivCard({ name, designation, joined, years, photo, message }) {
-  const W = 1080, H = 1350;
+// Card colours and sizes the person can choose from
+export const CARD_THEMES = {
+  teal: { label: 'Teal', bg: ['#04403B', '#0B6E64', '#14B8A6'], accent: '#FDE68A', ring: ['#FDE68A', '#F59E0B'], swatch: '#0B6E64' },
+  ocean: { label: 'Ocean blue', bg: ['#0B2447', '#19376D', '#2E86C1'], accent: '#FDE68A', ring: ['#FDE68A', '#F59E0B'], swatch: '#19376D' },
+  royal: { label: 'Royal purple', bg: ['#2E1065', '#5B21B6', '#8B5CF6'], accent: '#FDE68A', ring: ['#FDE68A', '#F59E0B'], swatch: '#5B21B6' },
+  rose: { label: 'Rose', bg: ['#6B0F2B', '#9F1239', '#E11D48'], accent: '#FFE4E6', ring: ['#FFE4E6', '#FDA4AF'], swatch: '#9F1239' },
+  night: { label: 'Midnight gold', bg: ['#0B0B12', '#1C1C2B', '#2D2D44'], accent: '#F5C451', ring: ['#FCE7A2', '#D4A017'], swatch: '#1C1C2B' },
+  sunrise: { label: 'Sunrise', bg: ['#7C2D12', '#C2410C', '#F59E0B'], accent: '#FFFBEB', ring: ['#FFFBEB', '#FDE68A'], swatch: '#C2410C' },
+};
+export const CARD_SIZES = {
+  portrait: { label: 'Portrait (4:5)', h: 1350 },
+  square: { label: 'Square', h: 1080 },
+  story: { label: 'Status / story (9:16)', h: 1920 },
+};
+
+// The greeting card (1080 wide; 4:5, square or 9:16). Every text can be changed.
+export async function annivCard({ name, designation, joined, years, photo, message, heading = 'Happy Work Anniversary',
+  footer = '', theme = 'teal', size = 'portrait', confetti = true, showPhoto = true, showYears = true }) {
+  const T = CARD_THEMES[theme] || CARD_THEMES.teal;
+  const W = 1080, H = (CARD_SIZES[size] || CARD_SIZES.portrait).h;
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const g = cv.getContext('2d');
   try { await document.fonts?.load?.('700 40px Inter'); } catch { /* system font */ }
   const F = (w, px, fam = 'Inter, "Segoe UI", Arial, sans-serif') => `${w} ${px}px ${fam}`;
+  const SERIF = 'Georgia, "Times New Roman", serif';
   // background
   const bg = g.createLinearGradient(0, 0, W, H);
-  bg.addColorStop(0, '#04403B'); bg.addColorStop(0.55, '#0B6E64'); bg.addColorStop(1, '#14B8A6');
+  bg.addColorStop(0, T.bg[0]); bg.addColorStop(0.55, T.bg[1]); bg.addColorStop(1, T.bg[2]);
   g.fillStyle = bg; g.fillRect(0, 0, W, H);
-  // soft light behind the photo
-  const glow = g.createRadialGradient(W / 2, 560, 40, W / 2, 560, 520);
-  glow.addColorStop(0, 'rgba(255,255,255,.22)'); glow.addColorStop(1, 'rgba(255,255,255,0)');
-  g.fillStyle = glow; g.fillRect(0, 0, W, H);
-  // confetti (the same pattern every time)
-  let r = 7; const rnd = () => ((r = (r * 9301 + 49297) % 233280) / 233280);
-  const colors = ['#FCD34D', '#FDE68A', '#F9A8D4', '#A7F3D0', '#FFFFFF', '#FDBA74'];
-  for (let i = 0; i < 140; i++) {
-    const x = rnd() * W, y = rnd() * H, s = 6 + rnd() * 12;
-    // only around the edges and corners, never over the words or the photo
-    if (x > 110 && x < W - 110 && y > 60 && y < H - 50) continue;
-    g.save(); g.translate(x, y); g.rotate(rnd() * Math.PI); g.globalAlpha = 0.35 + rnd() * 0.5;
-    g.fillStyle = colors[i % colors.length];
-    if (i % 3 === 0) { g.beginPath(); g.arc(0, 0, s / 2, 0, Math.PI * 2); g.fill(); } else g.fillRect(-s / 2, -s / 5, s, s / 2.5);
-    g.restore();
+  // confetti around the edges (the same pattern every time)
+  if (confetti) {
+    let r = 7; const rnd = () => ((r = (r * 9301 + 49297) % 233280) / 233280);
+    const colors = ['#FCD34D', '#FDE68A', '#F9A8D4', '#A7F3D0', '#FFFFFF', '#FDBA74'];
+    for (let i = 0; i < 160; i++) {
+      const x = rnd() * W, y = rnd() * H, s = 6 + rnd() * 12;
+      if (x > 110 && x < W - 110 && y > 60 && y < H - 50) continue;
+      g.save(); g.translate(x, y); g.rotate(rnd() * Math.PI); g.globalAlpha = 0.35 + rnd() * 0.5;
+      g.fillStyle = colors[i % colors.length];
+      if (i % 3 === 0) { g.beginPath(); g.arc(0, 0, s / 2, 0, Math.PI * 2); g.fill(); } else g.fillRect(-s / 2, -s / 5, s, s / 2.5);
+      g.restore();
+    }
   }
-  // inner frame
-  g.strokeStyle = 'rgba(253,230,138,.55)'; g.lineWidth = 3; g.strokeRect(36, 36, W - 72, H - 72);
-  // logo and health centre
+  g.strokeStyle = T.accent; g.globalAlpha = 0.55; g.lineWidth = 3; g.strokeRect(36, 36, W - 72, H - 72); g.globalAlpha = 1;
+  g.textAlign = 'center';
   const logo = await loadImg('/img/ihc-logo.png');
-  if (logo) { const lh = 96, lw = (logo.width / logo.height) * lh; g.drawImage(logo, W / 2 - lw / 2, 70, lw, lh); }
-  g.textAlign = 'center'; g.fillStyle = 'rgba(255,255,255,.85)'; g.font = F(600, 26);
-  g.fillText('INGURAIDHOO HEALTH CENTER', W / 2, 205);
-  // heading
-  g.fillStyle = '#FDE68A'; g.font = F('italic 700', 74, 'Georgia, "Times New Roman", serif');
-  g.fillText('Happy Work Anniversary', W / 2, 300);
-  // photo with a gold ring
-  const cx = W / 2, cy = 560, R = 200;
-  const ring = g.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
-  ring.addColorStop(0, '#FDE68A'); ring.addColorStop(0.5, '#F59E0B'); ring.addColorStop(1, '#FDE68A');
-  g.beginPath(); g.arc(cx, cy, R + 14, 0, Math.PI * 2); g.fillStyle = ring; g.fill();
-  g.save(); g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2); g.clip();
-  const img = await loadImg(photo);
-  if (img) { const s = Math.min(img.width, img.height); g.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, cx - R, cy - R, R * 2, R * 2); }
-  else { g.fillStyle = '#E6F4F1'; g.fillRect(cx - R, cy - R, R * 2, R * 2); g.fillStyle = '#0B6E64'; g.font = F(700, 150); g.textBaseline = 'middle'; g.fillText(initials(name), cx, cy + 6); g.textBaseline = 'alphabetic'; }
-  g.restore();
-  // years badge
-  const bx = cx + 150, by = cy + 150;
-  g.beginPath(); g.arc(bx, by, 82, 0, Math.PI * 2); g.fillStyle = '#FFFFFF'; g.fill();
-  g.lineWidth = 8; g.strokeStyle = '#F59E0B'; g.stroke();
-  g.fillStyle = '#04403B'; g.font = F(800, years >= 10 ? 62 : 72); g.fillText(String(years), bx, by + 14);
-  g.font = F(700, 20); g.fillText(years === 1 ? 'YEAR' : 'YEARS', bx, by + 44);
-  // name and role
-  g.fillStyle = '#FFFFFF'; g.font = F(800, name.length > 24 ? 56 : 66);
-  g.fillText(name, W / 2, 875);
-  g.fillStyle = 'rgba(255,255,255,.82)';
-  let rs = 32; g.font = F(500, rs);
-  let role = wrap(g, designation, 880);
-  while (role.length > 2 && rs > 22) { rs -= 2; g.font = F(500, rs); role = wrap(g, designation, 880); }
-  role.slice(0, 2).forEach((ln, i) => g.fillText(ln, W / 2, 925 + i * (rs + 8)));
-  let y = 925 + (Math.min(role.length, 2) - 1) * (rs + 8);
-  // celebration line
-  g.fillStyle = '#FDE68A'; g.font = F(700, 34);
-  g.fillText(`Celebrating ${years} ${years === 1 ? 'year' : 'years'} of dedicated service`, W / 2, y + 70);
-  // message
-  g.fillStyle = '#FFFFFF'; g.font = F('italic 400', 34, 'Georgia, "Times New Roman", serif');
-  const lines = wrap(g, `“${message}”`, 860).slice(0, 4);
-  lines.forEach((ln, i) => g.fillText(ln, W / 2, y + 138 + i * 48));
+  const img = showPhoto ? await loadImg(photo) : null;
+
+  // ---- lay out the parts top to bottom, then spread the free space between them ----
+  const R = size === 'square' ? 150 : size === 'story' ? 230 : 195;
+  const fit = (text, weight, px, fam, maxW, min) => { let p = px; g.font = F(weight, p, fam); while (g.measureText(text).width > maxW && p > min) { p -= 2; g.font = F(weight, p, fam); } return p; };
+  const hPx = fit(heading, 'italic 700', size === 'square' ? 66 : 74, SERIF, 940, 36);
+  const nPx = fit(name, 800, size === 'square' ? 58 : 66, undefined, 940, 34);
+  let rs = 32; g.font = F(500, rs); let role = wrap(g, designation || '', 880);
+  while (role.length > 2 && rs > 22) { rs -= 2; g.font = F(500, rs); role = wrap(g, designation || '', 880); }
+  role = role.slice(0, 2);
+  const celebrate = `Celebrating ${years} ${years === 1 ? 'year' : 'years'} of dedicated service`;
+  let mPx = size === 'story' ? 38 : 34; g.font = F('italic 400', mPx, SERIF);
+  let msg = message ? wrap(g, `“${message}”`, 860) : [];
+  const maxLines = size === 'square' ? 3 : size === 'story' ? 7 : 4;
+  while (msg.length > maxLines && mPx > 24) { mPx -= 2; g.font = F('italic 400', mPx, SERIF); msg = wrap(g, `“${message}”`, 860); }
+  const blocks = [
+    logo && { h: 96, draw: (y) => { const lw = (logo.width / logo.height) * 96; g.drawImage(logo, W / 2 - lw / 2, y, lw, 96); } },
+    { h: 30, draw: (y) => { g.fillStyle = 'rgba(255,255,255,.85)'; g.font = F(600, 26); g.fillText('INGURAIDHOO HEALTH CENTER', W / 2, y + 26); } },
+    heading && { h: hPx * 1.1, draw: (y) => { g.fillStyle = T.accent; g.font = F('italic 700', hPx, SERIF); g.fillText(heading, W / 2, y + hPx * 0.85); } },
+    (showPhoto || showYears) && { h: showPhoto ? Math.max(2 * R + 28, (showYears ? 1.75 * R + 110 : 0)) : 170, draw: (y) => {
+      const cx = W / 2;
+      if (showPhoto) {
+        const cy = y + R + 14;
+        const ring = g.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
+        ring.addColorStop(0, T.ring[0]); ring.addColorStop(0.5, T.ring[1]); ring.addColorStop(1, T.ring[0]);
+        g.beginPath(); g.arc(cx, cy, R + 14, 0, Math.PI * 2); g.fillStyle = ring; g.fill();
+        g.save(); g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2); g.clip();
+        if (img) { const s = Math.min(img.width, img.height); g.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, cx - R, cy - R, R * 2, R * 2); }
+        else { g.fillStyle = '#E6F4F1'; g.fillRect(cx - R, cy - R, R * 2, R * 2); g.fillStyle = T.bg[1]; g.font = F(700, R * 0.75); g.textBaseline = 'middle'; g.fillText(initials(name), cx, cy + 6); g.textBaseline = 'alphabetic'; }
+        g.restore();
+        if (showYears) badge(cx + R * 0.75, cy + R * 0.75, 82);
+      } else if (showYears) badge(cx, y + 85, 85);
+    } },
+    { h: nPx * 1.05, draw: (y) => { g.fillStyle = '#FFFFFF'; g.font = F(800, nPx); g.fillText(name, W / 2, y + nPx * 0.85); } },
+    role.length && { h: role.length * (rs + 8), draw: (y) => { g.fillStyle = 'rgba(255,255,255,.82)'; g.font = F(500, rs); role.forEach((ln, i) => g.fillText(ln, W / 2, y + rs + i * (rs + 8))); } },
+    showYears && { h: 40, draw: (y) => { g.fillStyle = T.accent; g.font = F(700, 34); g.fillText(celebrate, W / 2, y + 34); } },
+    msg.length && { h: msg.length * mPx * 1.42, draw: (y) => { g.fillStyle = '#FFFFFF'; g.font = F('italic 400', mPx, SERIF); msg.forEach((ln, i) => g.fillText(ln, W / 2, y + mPx + i * mPx * 1.42)); } },
+  ].filter(Boolean);
+  function badge(bx, by, br) {
+    g.beginPath(); g.arc(bx, by, br, 0, Math.PI * 2); g.fillStyle = '#FFFFFF'; g.fill();
+    g.lineWidth = 8; g.strokeStyle = T.ring[1]; g.stroke();
+    g.fillStyle = T.bg[0]; g.font = F(800, years >= 10 ? 62 : 72); g.fillText(String(years), bx, by + 14);
+    g.font = F(700, 20); g.fillText(years === 1 ? 'YEAR' : 'YEARS', bx, by + 44);
+  }
+  const top = 66, bottom = H - 96;
+  const used = blocks.reduce((a, b) => a + b.h, 0);
+  const gap = Math.max(12, Math.min(size === 'story' ? 90 : 46, (bottom - top - used) / Math.max(1, blocks.length - 1)));
+  let y = top + Math.max(0, (bottom - top - used - gap * (blocks.length - 1)) / 2);
+  for (const b of blocks) { b.draw(y); y += b.h + gap; }
   // footer
   const since = new Date(utc(joined)).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-  g.fillStyle = 'rgba(255,255,255,.75)'; g.font = F(500, 24);
-  g.fillText(`With us since ${since} · With gratitude, your IHC family`, W / 2, 1290);
+  const foot = footer.trim() ? footer.trim() : `With us since ${since} · With gratitude, your IHC family`;
+  g.fillStyle = 'rgba(255,255,255,.78)'; fit(foot, 500, 24, undefined, 960, 16);
+  g.fillText(foot, W / 2, H - 60);
   return cv;
 }
+export const defaultFooter = (joined) => `With us since ${new Date(utc(joined)).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })} · With gratitude, your IHC family`;
+export const greetingsFor = (years) => (years === 1 ? WORDS[1] : years === 5 ? WORDS[5] : years === 10 ? WORDS[10]
+  : years < 5 ? WORDS.few : years < 10 ? WORDS.mid : WORDS.long).map((t) => t.replaceAll('{n}', String(years)));
 
 // A chosen photo, cropped square and made small (400 × 400 JPEG)
 export async function photoFromFile(file) {

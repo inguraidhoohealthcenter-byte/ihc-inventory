@@ -1575,23 +1575,66 @@ PAGES.anniversaries = async (view) => {
     $$('[data-photo]', view).forEach((b) => b.onclick = () => photoDialog(data.staff.find((s) => String(s.id) === b.dataset.photo)));
   };
   const cardBlob = (cv) => new Promise((res) => cv.toBlob(res, 'image/png'));
+  // The greeting card, with options to make it your own: colours, size, words, photo
   const openCard = async (s) => {
-    const years = s.info.nextYears, message = lib.greeting(years, s.id);
-    const cv = await lib.annivCard({ name: s.name, designation: s.designation, joined: s.joined_date, years, photo: photos[s.id], message });
-    cv.style.width = '100%'; cv.style.height = 'auto'; cv.style.borderRadius = '12px';
-    const file = `Work-anniversary_${s.name.replace(/[^\w-]+/g, '-')}_${years}-years.png`;
-    const m = modal(`${s.name} — ${lib.ordinal(years)} work anniversary`, html`<div class="anv-card-wrap"></div>
-      <p class="muted small" style="margin-top:8px">${s.info.isToday ? 'Today!' : `${fmtDate(s.info.next)} · ${when(s.info.daysTo)}`} Share it on WhatsApp or Viber, or download it to print.</p>`, {
+    const years = s.info.nextYears;
+    const words = lib.greetingsFor(years);
+    const saved = lsGet('ihc_card_style', {}) || {};
+    const fresh = () => ({ theme: saved.theme || 'teal', size: saved.size || 'portrait', heading: 'Happy Work Anniversary',
+      message: lib.greeting(years, s.id), footer: '', showPhoto: true, showYears: true, confetti: saved.confetti !== false, photo: photos[s.id] || null });
+    let o = fresh(), wi = words.indexOf(o.message), cv = null, timer;
+    const file = () => `Work-anniversary_${s.name.replace(/[^\w-]+/g, '-')}_${years}-years.png`;
+    const m = modal(`${s.name} — ${lib.ordinal(years)} work anniversary`, html`<div class="anv-editor">
+        <div class="anv-opts">
+          <label class="field"><span>Colour</span><div class="anv-swatches">${Object.entries(lib.CARD_THEMES).map(([k, t]) => html`<button type="button" class="anv-sw" data-theme="${k}" title="${t.label}" style="background:linear-gradient(135deg, ${t.bg[0]}, ${t.bg[2]})"></button>`)}</div></label>
+          <label class="field"><span>Size</span><select data-o="size">${Object.entries(lib.CARD_SIZES).map(([k, z]) => html`<option value="${k}">${z.label}</option>`)}</select></label>
+          <label class="field"><span>Heading</span><input data-o="heading" maxlength="40"></label>
+          <label class="field"><span>Message</span><textarea data-o="message" rows="5" maxlength="400"></textarea></label>
+          <button type="button" class="btn small" data-a="words">${icon('refresh-cw')} Other wording</button>
+          <label class="field"><span>Bottom line</span><input data-o="footer" maxlength="90" placeholder="${lib.defaultFooter(s.joined_date)}"></label>
+          <div class="anv-checks">
+            <label><input type="checkbox" data-o="showPhoto"> Photo</label>
+            <label><input type="checkbox" data-o="showYears"> Years badge</label>
+            <label><input type="checkbox" data-o="confetti"> Confetti</label>
+          </div>
+          <div class="btn-row"><button type="button" class="btn small" data-a="photo">${icon('camera')} Another photo for this card</button><button type="button" class="btn small" data-a="reset">${icon('undo-2')} Reset</button></div>
+          <input type="file" accept="image/*" data-a="file" hidden>
+          <div class="muted small">Changes here are only for this card. The staff photo saved on the page stays the same.</div>
+        </div>
+        <div class="anv-preview"></div>
+      </div>
+      <p class="muted small" style="margin-top:8px">${s.info.isToday ? 'Today!' : `${fmtDate(s.info.next)} · ${when(s.info.daysTo)}.`} Share it on WhatsApp or Viber, or download it to print.</p>`, {
+      wide: true,
       foot: html`<button class="btn" data-a="dl">${icon('download')} Download</button>${navigator.share ? html`<button class="btn primary" data-a="share">${icon('share-2')} Share</button>` : ''}` });
-    $('.anv-card-wrap', m.el).appendChild(cv);
-    $('[data-a=dl]', m.el).onclick = async () => saveBlob(await cardBlob(cv), file);
-    $('[data-a=share]', m.el)?.addEventListener('click', async () => {
-      const f = new File([await cardBlob(cv)], file, { type: 'image/png' });
+    const el = m.el, prev = $('.anv-preview', el);
+    const fill = () => {
+      $$('[data-o]', el).forEach((f) => { const v = o[f.dataset.o]; if (f.type === 'checkbox') f.checked = !!v; else f.value = v ?? ''; });
+      $$('.anv-sw', el).forEach((b) => b.classList.toggle('on', b.dataset.theme === o.theme));
+    };
+    const render = async () => {
+      const c = await lib.annivCard({ name: s.name, designation: s.designation, joined: s.joined_date, years, ...o });
+      c.className = 'anv-canvas'; prev.replaceChildren(c); cv = c;
+      lsSet('ihc_card_style', { theme: o.theme, size: o.size, confetti: o.confetti });
+    };
+    const later = () => { clearTimeout(timer); timer = setTimeout(render, 200); };
+    $$('[data-o]', el).forEach((f) => f.addEventListener(f.type === 'checkbox' || f.tagName === 'SELECT' ? 'change' : 'input', () => {
+      o[f.dataset.o] = f.type === 'checkbox' ? f.checked : f.value; later();
+    }));
+    $$('.anv-sw', el).forEach((b) => b.onclick = () => { o.theme = b.dataset.theme; fill(); render(); });
+    $('[data-a=words]', el).onclick = () => { wi = (wi + 1) % words.length; o.message = words[wi]; fill(); render(); };
+    $('[data-a=reset]', el).onclick = () => { o = { ...fresh(), theme: o.theme, size: o.size }; wi = words.indexOf(o.message); fill(); render(); };
+    const fin = $('[data-a=file]', el);
+    $('[data-a=photo]', el).onclick = () => fin.click();
+    fin.onchange = async () => { try { o.photo = await lib.photoFromFile(fin.files[0]); o.showPhoto = true; fill(); render(); } catch (e) { toast(e.message, 'error'); } };
+    $('[data-a=dl]', el).onclick = async () => saveBlob(await cardBlob(cv), file());
+    $('[data-a=share]', el)?.addEventListener('click', async () => {
+      const f = new File([await cardBlob(cv)], file(), { type: 'image/png' });
       try {
-        if (navigator.canShare?.({ files: [f] })) await navigator.share({ files: [f], title: 'Happy Work Anniversary', text: `Happy ${lib.ordinal(years)} Work Anniversary, ${s.name}! ${message}` });
-        else saveBlob(f, file);
-      } catch (e) { if (e?.name !== 'AbortError') saveBlob(f, file); }
+        if (navigator.canShare?.({ files: [f] })) await navigator.share({ files: [f], title: o.heading || 'Happy Work Anniversary', text: `${o.heading || 'Happy Work Anniversary'}, ${s.name}! ${o.message}` });
+        else saveBlob(f, file());
+      } catch (e) { if (e?.name !== 'AbortError') saveBlob(f, file()); }
     });
+    fill(); await render();
   };
   const photoDialog = (s) => {
     const m = modal(`Photo — ${s.name}`, html`<div class="anv-photo-edit">${face(s, 'anv-face big')}</div>
