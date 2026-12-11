@@ -459,6 +459,7 @@ route('GET', '/dashboard', async ({ user }) => {
       expiring_batches: expiring.filter((e) => e.days_left >= 0).length,
       ...month,
     },
+    contracts: can(user, 'staff_view') ? await contractNotices() : null,
     by_kind: byKind,
     low_stock: low.sort((a, b) => a.usable_stock - b.usable_stock).slice(0, 15),
     expiring,
@@ -1775,8 +1776,20 @@ async function leaveAdjustments(staffList) {
 // Balance for one person's leave year. If a manual adjustment exists for that year, its "used" figure
 // is the starting point and only roster leave after its date is added.
 const AL_FREE_DOW = { 5: 'Friday', 6: 'Saturday' };
-function leaveFor(staff, date, types, entries, adjs, holidays = new Map()) {
-  const yr = leaveYear(staff.joined_date, date);
+// Contract staff: one leave period from contract start to contract end, allowance pro-rated to its length
+// (yearly days × contract days / 365, to the nearest half day). Everyone else: the leave year from the joining date.
+function leavePeriod(staff, date) {
+  if (staff.employment === 'contract' && staff.contract_start && staff.contract_end) {
+    const len = Math.round((Date.parse(staff.contract_end) - Date.parse(staff.contract_start)) / 86400000) + 1;
+    return { start: staff.contract_start, end: staff.contract_end, contract: true, contract_days: len, factor: len / 365,
+      not_started: date < staff.contract_start, ended: date > staff.contract_end };
+  }
+  return leaveYear(staff.joined_date, date);
+}
+const contractTypes = (types, yr) => (yr.contract ? types.map((t) => (t.unpaid ? t : { ...t, yearly: t.days, days: Math.round(t.days * yr.factor * 2) / 2 })) : types);
+function leaveFor(staff, date, types0, entries, adjs, holidays = new Map()) {
+  const yr = leavePeriod(staff, date);
+  const types = contractTypes(types0, yr);
   const adj = Object.fromEntries((adjs || []).filter((a) => a.year_start === yr.start).map((a) => [a.code, a]));
   const rows = (entries || []).filter((r) => r.date >= yr.start && r.date <= yr.end);
   const used = Object.fromEntries(types.map((t) => [t.code, adj[t.code] ? adj[t.code].used : 0]));
@@ -1792,8 +1805,16 @@ function leaveFor(staff, date, types, entries, adjs, holidays = new Map()) {
     used[code] += 1;
     days.push({ date: r.date, code, value: r.value, count: used[code], no_pay: used[code] > t.days });
   }
-  const balance = Object.fromEntries(types.map((t) => [t.code, { entitled: t.days, used: used[t.code], left: Math.max(0, t.days - used[t.code]), no_pay: Math.max(0, used[t.code] - t.days), adjusted: adj[t.code] || null }]));
+  const balance = Object.fromEntries(types.map((t) => [t.code, { entitled: t.days, used: used[t.code], left: Math.max(0, t.days - used[t.code]), no_pay: Math.max(0, used[t.code] - t.days), adjusted: adj[t.code] || null, ...(t.yearly !== undefined ? { yearly: t.yearly } : {}) }]));
   return { year: yr, balance, days };
+}
+// Contracts that have ended or end in the next 30 days (for Alerts and the dashboard)
+async function contractNotices() {
+  await contractCols();
+  if (!hasContract) return { ended: 0, ending: 0 };
+  return q1(`select count(*) filter (where contract_end < current_date)::int as ended,
+      count(*) filter (where contract_end between current_date and current_date + 30)::int as ending
+    from roster_staff where active and employment = 'contract' and contract_end is not null`);
 }
 // ----- Staff: everyone (on a roster or not); Permanent / Temporary and Local / Foreign -----
 // employment is a column added by supabase/staff-type.sql; until it is run everyone counts as permanent
@@ -1802,26 +1823,37 @@ async function employmentCol() {
   if (!hasEmployment) hasEmployment = !!(await q1(`select 1 as ok from information_schema.columns where table_name = 'roster_staff' and column_name = 'employment'`));
   return hasEmployment ? 'employment' : `'permanent'::text`;
 }
-const EMPLOYMENT = ['permanent', 'temporary'];
+let hasContract = false;
+async function contractCols(alias = '') {
+  if (!hasContract) hasContract = !!(await q1(`select 1 as ok from information_schema.columns where table_name = 'roster_staff' and column_name = 'contract_end'`));
+  return hasContract ? `${alias}contract_start::text as contract_start, ${alias}contract_end::text as contract_end` : `null::text as contract_start, null::text as contract_end`;
+}
+// employment, contract_start, contract_end for a staff select
+const staffTypeCols = async (alias = '') => `${(await employmentCol()) === 'employment' ? alias + 'employment' : `'permanent'::text`} as employment, ${await contractCols(alias)}`;
+const EMPLOYMENT = ['permanent', 'temporary', 'contract'];
 route('GET', '/staff', async ({ user }) => {
   needPerm(user, 'staff_view');
-  const staff = await q(`select s.id, s.section, s.designation, s.name, s.active, s.foreign_worker, ${await employmentCol()} as employment,
+  const staff = await q(`select s.id, s.section, s.designation, s.name, s.active, s.foreign_worker, ${await staffTypeCols('s.')},
       s.joined_date::text as joined_date, s.sort_order,
       exists (select 1 from roster_entries e where e.section = s.section and e.row_key = 's' || s.id) as has_duty
     from roster_staff s order by s.active desc, case s.section when 'hca' then 1 when 'nurses' then 2 when 'doctors' then 3 else 4 end, s.sort_order, s.name`);
   return { staff: staff.map((x) => ({ ...x, roster: sectionName(x.section) })), sections: { ...ROSTER_SECTIONS, other: sectionName('other') },
-    can_edit: can(user, 'staff_edit'), ready: hasEmployment };
+    can_edit: can(user, 'staff_edit'), ready: hasEmployment, contract_ready: hasContract };
 });
 function staffBody(body) {
   const section = String(body.section || 'other');
   if (!ROSTER_SECTIONS[section] && section !== 'other') fail(400, 'Choose a duty roster');
   const employment = String(body.employment || 'permanent');
-  if (!EMPLOYMENT.includes(employment)) fail(400, 'Choose permanent or temporary');
-  return { section, employment, designation: reqStr(body.designation, 'Designation', 120), name: reqStr(body.name, 'Name', 120),
+  if (!EMPLOYMENT.includes(employment)) fail(400, 'Choose permanent, temporary or contract');
+  const cs = dateOrNull(body.contract_start, 'Contract start'), ce = dateOrNull(body.contract_end, 'Contract end');
+  if (employment === 'contract' && (!cs || !ce)) fail(400, 'Enter the contract start and end dates');
+  if (cs && ce && ce < cs) fail(400, 'The contract end must be after the start');
+  return { section, employment, cstart: employment === 'contract' ? cs : null, cend: employment === 'contract' ? ce : null, designation: reqStr(body.designation, 'Designation', 120), name: reqStr(body.name, 'Name', 120),
     foreign: bool(body.foreign_worker), joined: dateOrNull(body.joined_date, 'Joined date'), active: body.active === undefined ? true : bool(body.active) };
 }
 async function needEmployment(b) {
   if (b.employment !== 'permanent' && (await employmentCol()) !== 'employment') fail(503, 'Temporary staff are not set up yet. Run supabase/staff-type.sql in Supabase first.');
+  if (b.employment === 'contract') { await contractCols(); if (!hasContract) fail(503, 'Contract staff are not set up yet. Run supabase/staff-contract.sql in Supabase first.'); }
 }
 async function nextSort(section, designation) {
   if (section === 'other') return 0;
@@ -1833,9 +1865,12 @@ route('POST', '/staff', async ({ user, body }) => {
   const b = staffBody(body);
   await needEmployment(b);
   const emp = (await employmentCol()) === 'employment';
-  return q1(`insert into roster_staff(section, designation, name, sort_order, joined_date, foreign_worker, active${emp ? ', employment' : ''})
+  await contractCols();
+  const id = (await q1(`insert into roster_staff(section, designation, name, sort_order, joined_date, foreign_worker, active${emp ? ', employment' : ''})
     values ($1,$2,$3,$4,$5,$6,$7${emp ? ',$8' : ''}) returning id`,
-    [b.section, b.designation, b.name, await nextSort(b.section, b.designation), b.joined, b.foreign, b.active, ...(emp ? [b.employment] : [])]);
+    [b.section, b.designation, b.name, await nextSort(b.section, b.designation), b.joined, b.foreign, b.active, ...(emp ? [b.employment] : [])])).id;
+  if (hasContract) await q(`update roster_staff set contract_start = $2, contract_end = $3 where id = $1`, [id, b.cstart, b.cend]);
+  return { id };
 });
 route('PUT', '/staff/:id', async ({ user, params, body }) => {
   needPerm(user, 'staff_edit', 'You do not have permission to change staff');
@@ -1853,6 +1888,8 @@ route('PUT', '/staff/:id', async ({ user, params, body }) => {
   await q(`update roster_staff set section = $2, designation = $3, name = $4, joined_date = $5, foreign_worker = $6, active = $7,
       sort_order = coalesce($8, sort_order)${emp ? ', employment = $9' : ''} where id = $1`,
     [old.id, b.section, b.designation, b.name, b.joined, b.foreign, b.active, sort, ...(emp ? [b.employment] : [])]);
+  await contractCols();
+  if (hasContract) await q(`update roster_staff set contract_start = $2, contract_end = $3 where id = $1`, [old.id, b.cstart, b.cend]);
   return { ok: true };
 });
 // Put someone from the staff list (not on a duty roster yet) onto a roster
@@ -1869,7 +1906,7 @@ route('GET', '/leave-balance', async ({ user, url }) => {
   needPerm(user, 'leave_view');
   const date = dateOrNull(url.searchParams.get('date')) || todayMV();
   const types = await leaveEntitlements();
-  const staff = await q(`select id, section, designation, name, foreign_worker, joined_date::text as joined_date from roster_staff where active
+  const staff = await q(`select id, section, designation, name, foreign_worker, joined_date::text as joined_date, ${await staffTypeCols()} from roster_staff where active
                          and ${await employmentCol()} <> 'temporary'
                          order by case section when 'hca' then 1 when 'nurses' then 2 when 'doctors' then 3 else 4 end, sort_order, name`);
   const entries = staff.length ? await leaveRows(staff, addDaysISO(date, -367), addDaysISO(date, 367)) : {};
@@ -1881,7 +1918,7 @@ route('GET', '/leave-balance', async ({ user, url }) => {
 route('GET', '/leave-balance/:id', async ({ user, params, url }) => {
   needPerm(user, 'leave_view');
   const date = dateOrNull(url.searchParams.get('date')) || todayMV();
-  const s = await q1(`select id, section, designation, name, foreign_worker, joined_date::text as joined_date from roster_staff where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Not found');
+  const s = await q1(`select id, section, designation, name, foreign_worker, joined_date::text as joined_date, ${await staffTypeCols()} from roster_staff where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Not found');
   const types = await leaveEntitlements();
   const entries = await leaveRows([s], addDaysISO(date, -367), addDaysISO(date, 367));
   const adjs = await leaveAdjustments([s]);
@@ -1890,11 +1927,11 @@ route('GET', '/leave-balance/:id', async ({ user, params, url }) => {
 // Manual adjustment: body { date, as_of, left: { AL: 12, ... }, note }. A blank figure removes that type's adjustment.
 route('PUT', '/leave-balance/:id/adjust', async ({ user, params, body }) => {
   needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
-  const s = await q1(`select id, joined_date::text as joined_date from roster_staff where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Not found');
-  const yr = leaveYear(s.joined_date, dateOrNull(body.date) || todayMV());
+  const s = await q1(`select id, joined_date::text as joined_date, ${await staffTypeCols()} from roster_staff where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Not found');
+  const yr = leavePeriod(s, dateOrNull(body.date) || todayMV());
   const asOf = dateOrNull(body.as_of, 'Date') ?? fail(400, 'Choose the date the balance is correct up to');
-  if (asOf < yr.start || asOf > yr.end) fail(400, `The date must be inside the leave year ${yr.start} to ${yr.end}`);
-  const types = await leaveEntitlements();
+  if (asOf < yr.start || asOf > yr.end) fail(400, `The date must be inside the leave ${yr.contract ? 'period' : 'year'} ${yr.start} to ${yr.end}`);
+  const types = contractTypes(await leaveEntitlements(), yr);
   const note = str(body.note, 300);
   await tx(async (t) => {
     for (const ty of types.filter((x) => !x.unpaid)) {
