@@ -113,7 +113,7 @@ const ROLES = Object.keys(ROLE_RANK);
 // What a non-admin account may do. Administrators can do everything, including managing user accounts.
 const PERMS = ['stock_view', 'stock_issue', 'stock_manage', 'equipment_view', 'equipment_log', 'equipment_manage',
   'roster_view_hca', 'roster_edit_hca', 'roster_view_nurses', 'roster_edit_nurses', 'roster_view_doctors', 'roster_edit_doctors',
-  'leave_view', 'leave_edit', 'reports', 'settings', 'anniv_view', 'anniv_edit',
+  'leave_view', 'leave_edit', 'reports', 'settings', 'anniv_view', 'anniv_edit', 'staff_view', 'staff_edit',
   'pv', 'petty_view', 'petty_edit', 'budget_view', 'budget_edit', 'stafffund_view', 'stafffund_edit', 'fin_report'];
 // Access lists saved before the finance and anniversary choices existed carry no '_v2' mark:
 // they keep what they could do then (everyone saw anniversaries; 'pv' covered all the finance pages).
@@ -123,6 +123,16 @@ function olderPerms(list) {
   const p = [...list, 'anniv_view'];
   if (['leave_edit', 'settings', 'roster_edit_hca', 'roster_edit_nurses', 'roster_edit_doctors'].some((x) => list.includes(x))) p.push('anniv_edit');
   if (list.includes('pv')) p.push(...FIN_ALL);
+  if (list.some((x) => x === 'leave_edit' || x.startsWith('roster_edit_'))) p.push('staff_view', 'staff_edit');
+  else if (list.some((x) => x === 'leave_view' || x.startsWith('roster_view_'))) p.push('staff_view');
+  return p;
+}
+// Older access lists saved with '_v2' (before the Staff page) get Staff access from what they could already do
+function v2Perms(list) {
+  if (list.includes('_v3')) return list;
+  const p = [...list];
+  if (list.some((x) => x === 'leave_edit' || x.startsWith('roster_edit_'))) p.push('staff_view', 'staff_edit');
+  else if (list.some((x) => x === 'leave_view' || x.startsWith('roster_view_'))) p.push('staff_view');
   return p;
 }
 // Accounts made before access lists existed: work out their access from the old role
@@ -137,7 +147,7 @@ function legacyPerms(u) {
 function permsOf(u) {
   if (!u) return new Set();
   if (u.role === 'admin') return new Set(PERMS);
-  const list = Array.isArray(u.permissions) ? (u.permissions.includes(PERMS_V2) ? u.permissions : olderPerms(u.permissions)) : olderPerms(legacyPerms(u));
+  const list = Array.isArray(u.permissions) ? (u.permissions.includes(PERMS_V2) ? v2Perms(u.permissions) : olderPerms(u.permissions)) : olderPerms(legacyPerms(u));
   return new Set(list.filter((x) => PERMS.includes(x)));
 }
 const can = (u, p) => !!u && (u.role === 'admin' || (Array.isArray(p) ? p.some((x) => permsOf(u).has(x)) : permsOf(u).has(p)));
@@ -154,8 +164,9 @@ function cleanPerms(list) {
   for (const sec of ['hca', 'nurses', 'doctors']) if (set.has('roster_edit_' + sec)) set.add('roster_view_' + sec);
   if (set.has('leave_edit')) set.add('leave_view');
   if (set.has('anniv_edit')) set.add('anniv_view');
+  if (set.has('staff_edit')) set.add('staff_view');
   for (const f of ['petty', 'budget', 'stafffund']) if (set.has(f + '_edit')) set.add(f + '_view');
-  return [...PERMS.filter((x) => set.has(x)), PERMS_V2];
+  return [...PERMS.filter((x) => set.has(x)), PERMS_V2, '_v3'];
 }
 
 async function createSession(userId) {
@@ -787,12 +798,13 @@ route('GET', '/funds/staff', async ({ user, url }) => {
   needPerm(user, 'stafffund_view');
   await needFunds();
   const year = +url.searchParams.get('year') || new Date().getFullYear();
-  const staff = await q(`select id, name, designation, section from roster_staff where active order by name`);
+  const staff = await q(`select id, name, designation, section, ${await employmentCol()} as employment from roster_staff where active order by name`);
   const paid = await q(`select staff_id, period, sum(amount)::float as amount from fund_entries
     where fund = 'staff' and direction = 'in' and staff_id is not null and period like $1 group by staff_id, period`, [`${year}-%`]);
   const by = {};
   for (const p of paid) (by[p.staff_id] ||= {})[p.period] = money(p.amount);
-  return { year, staff: staff.map((s) => ({ ...s, roster: sectionName(s.section), paid: by[s.id] || {} })), config: await fundConfig() };
+  // Temporary staff are not in the staff fund (kept only if they already paid in this year)
+  return { year, staff: staff.filter((s) => s.employment !== 'temporary' || by[s.id]).map((s) => ({ ...s, roster: sectionName(s.section), paid: by[s.id] || {} })), config: await fundConfig() };
 });
 route('POST', '/funds/staff', async ({ user, body }) => {
   needPerm(user, 'stafffund_edit');
@@ -1539,6 +1551,8 @@ route('GET', '/roster/:section', async ({ user, params, url }) => {
     days: Array.from({ length: 7 }, (_, i) => addDaysISO(start, i)),
     prev_days: Array.from({ length: 7 }, (_, i) => addDaysISO(prevStart, i)), prev_cells: prevCells,
     config: await rosterConfig(section), staff, cells, can_edit: canEditRoster(user, section),
+    // people on the Staff page who are not on any duty roster yet, to pick from
+    pickable: canEditRoster(user, section) ? await q(`select id, name, designation, foreign_worker from roster_staff where active and section = 'other' order by name`) : [],
     holidays: (await publicHolidays()).filter((h) => h.date >= start && h.date <= addDaysISO(start, 6)),
   };
 });
@@ -1781,11 +1795,82 @@ function leaveFor(staff, date, types, entries, adjs, holidays = new Map()) {
   const balance = Object.fromEntries(types.map((t) => [t.code, { entitled: t.days, used: used[t.code], left: Math.max(0, t.days - used[t.code]), no_pay: Math.max(0, used[t.code] - t.days), adjusted: adj[t.code] || null }]));
   return { year: yr, balance, days };
 }
+// ----- Staff: everyone (on a roster or not); Permanent / Temporary and Local / Foreign -----
+// employment is a column added by supabase/staff-type.sql; until it is run everyone counts as permanent
+let hasEmployment = false;
+async function employmentCol() {
+  if (!hasEmployment) hasEmployment = !!(await q1(`select 1 as ok from information_schema.columns where table_name = 'roster_staff' and column_name = 'employment'`));
+  return hasEmployment ? 'employment' : `'permanent'::text`;
+}
+const EMPLOYMENT = ['permanent', 'temporary'];
+route('GET', '/staff', async ({ user }) => {
+  needPerm(user, 'staff_view');
+  const staff = await q(`select s.id, s.section, s.designation, s.name, s.active, s.foreign_worker, ${await employmentCol()} as employment,
+      s.joined_date::text as joined_date, s.sort_order,
+      exists (select 1 from roster_entries e where e.section = s.section and e.row_key = 's' || s.id) as has_duty
+    from roster_staff s order by s.active desc, case s.section when 'hca' then 1 when 'nurses' then 2 when 'doctors' then 3 else 4 end, s.sort_order, s.name`);
+  return { staff: staff.map((x) => ({ ...x, roster: sectionName(x.section) })), sections: { ...ROSTER_SECTIONS, other: sectionName('other') },
+    can_edit: can(user, 'staff_edit'), ready: hasEmployment };
+});
+function staffBody(body) {
+  const section = String(body.section || 'other');
+  if (!ROSTER_SECTIONS[section] && section !== 'other') fail(400, 'Choose a duty roster');
+  const employment = String(body.employment || 'permanent');
+  if (!EMPLOYMENT.includes(employment)) fail(400, 'Choose permanent or temporary');
+  return { section, employment, designation: reqStr(body.designation, 'Designation', 120), name: reqStr(body.name, 'Name', 120),
+    foreign: bool(body.foreign_worker), joined: dateOrNull(body.joined_date, 'Joined date'), active: body.active === undefined ? true : bool(body.active) };
+}
+async function needEmployment(b) {
+  if (b.employment !== 'permanent' && (await employmentCol()) !== 'employment') fail(503, 'Temporary staff are not set up yet. Run supabase/staff-type.sql in Supabase first.');
+}
+async function nextSort(section, designation) {
+  if (section === 'other') return 0;
+  const g = await q1(`select max(sort_order) as n from roster_staff where section = $1 and designation = $2`, [section, designation]);
+  return g.n != null ? g.n + 1 : (await q1(`select coalesce(max(sort_order), 0) + 10 as n from roster_staff where section = $1`, [section])).n;
+}
+route('POST', '/staff', async ({ user, body }) => {
+  needPerm(user, 'staff_edit', 'You do not have permission to add staff');
+  const b = staffBody(body);
+  await needEmployment(b);
+  const emp = (await employmentCol()) === 'employment';
+  return q1(`insert into roster_staff(section, designation, name, sort_order, joined_date, foreign_worker, active${emp ? ', employment' : ''})
+    values ($1,$2,$3,$4,$5,$6,$7${emp ? ',$8' : ''}) returning id`,
+    [b.section, b.designation, b.name, await nextSort(b.section, b.designation), b.joined, b.foreign, b.active, ...(emp ? [b.employment] : [])]);
+});
+route('PUT', '/staff/:id', async ({ user, params, body }) => {
+  needPerm(user, 'staff_edit', 'You do not have permission to change staff');
+  const old = await q1(`select id, section, designation from roster_staff where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Not found');
+  const b = staffBody(body);
+  await needEmployment(b);
+  let sort = null;
+  if (b.section !== old.section) {
+    // Past rosters are kept per roster: someone with duty already written on one roster stays on it
+    if (await q1(`select 1 as x from roster_entries where section = $1 and row_key = $2 limit 1`, [old.section, 's' + old.id]))
+      fail(400, `${b.name} already has duty on the ${sectionName(old.section)} roster, so they can't be moved to another roster. Add them again as a new staff member on the other roster instead.`);
+    sort = await nextSort(b.section, b.designation);
+  }
+  const emp = (await employmentCol()) === 'employment';
+  await q(`update roster_staff set section = $2, designation = $3, name = $4, joined_date = $5, foreign_worker = $6, active = $7,
+      sort_order = coalesce($8, sort_order)${emp ? ', employment = $9' : ''} where id = $1`,
+    [old.id, b.section, b.designation, b.name, b.joined, b.foreign, b.active, sort, ...(emp ? [b.employment] : [])]);
+  return { ok: true };
+});
+// Put someone from the staff list (not on a duty roster yet) onto a roster
+route('POST', '/roster/:section/staff/pick', async ({ user, params, body }) => {
+  needRosterEditor(user, params.section);
+  const section = rosterSection(params.section);
+  const s = await q1(`select id, name, designation, section from roster_staff where id = $1 and active`, [intOrNull(body.staff_id)]) ?? fail(404, 'Choose a staff member');
+  if (s.section === section) return { ok: true, id: s.id };
+  if (s.section !== 'other') fail(400, `${s.name} is on the ${sectionName(s.section)} roster. Change their roster on the Staff page.`);
+  await q(`update roster_staff set section = $2, sort_order = $3 where id = $1`, [s.id, section, intOrNull(body.sort_order) ?? (await nextSort(section, s.designation))]);
+  return { ok: true, id: s.id };
+});
 route('GET', '/leave-balance', async ({ user, url }) => {
   needPerm(user, 'leave_view');
   const date = dateOrNull(url.searchParams.get('date')) || todayMV();
   const types = await leaveEntitlements();
   const staff = await q(`select id, section, designation, name, foreign_worker, joined_date::text as joined_date from roster_staff where active
+                         and ${await employmentCol()} <> 'temporary'
                          order by case section when 'hca' then 1 when 'nurses' then 2 when 'doctors' then 3 else 4 end, sort_order, name`);
   const entries = staff.length ? await leaveRows(staff, addDaysISO(date, -367), addDaysISO(date, 367)) : {};
   const adjs = staff.length ? await leaveAdjustments(staff) : {};
