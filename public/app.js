@@ -2153,9 +2153,9 @@ const DEFAULT_NIGHT_ORDER = 'Jazuly, Nazfa, Shahudha, Mariyam, Zidna, Amaal';
 const ROSTER_RULES = {
   hca: [
     // Health Care Attendants: 2 days off a week, the same for everyone (one of them the day before their nights);
-    // 3 nights in a row each, taking turns in the night order; no Morning after Evening; never more than 6 days
+    // 2 nights in a row each, taking turns in the night order; no Morning after Evening; never more than 6 days
     // in a row without a day off; Night and Morning breaks released by Evening staff, Evening break by Morning staff
-    { match: /attendant/i, offs: 2, equalOffs: true, splitOffs: true, workBetweenOffs: 5, nights: 3, restAfterNight: false, minM: 1, minE: 1, noMAfterE: true, maxRun: 6,
+    { match: /attendant/i, offs: 2, equalOffs: true, splitOffs: true, workBetweenOffs: 5, nights: 2, restAfterNight: false, minM: 1, minE: 1, noMAfterE: true, maxRun: 6,
       releases: [{ shift: 'N', by: 'E' }, { shift: 'M', by: 'E' }, { shift: 'E', by: 'M' }] },
     // Drivers: shifts follow last week (rotated); the Morning staff is on call 00:00 – 08:00
     { match: /driver/i, oncall: 'M', followLastWeek: true },
@@ -3030,7 +3030,7 @@ function nightOrderModal(section, d) {
   const listHtml = () => html`${order.map((p, i) => html`<li data-id="${p.id}"><span class="no-num">${i + 1}</span><span class="no-name">${p.name}</span>
       <button type="button" class="btn small" data-up ${i === 0 ? raw('disabled') : ''} aria-label="Move ${p.name} up">↑</button>
       <button type="button" class="btn small" data-down ${i === order.length - 1 ? raw('disabled') : ''} aria-label="Move ${p.name} down">↓</button></li>`)}`.s;
-  const m = modal('Night duty order — attendants', html`<p class="small muted">Auto-fill gives each person 3 nights in a row, in this order, with a day off before. It carries on from where last week stopped.</p>
+  const m = modal('Night duty order — attendants', html`<p class="small muted">Auto-fill gives each person 2 nights in a row, in this order, with a day off before. It carries on from where last week stopped.</p>
     <ol class="night-order" id="noList"></ol>
     <p class="small muted" id="noState">${isDefault ? 'Using the default order.' : 'Using a changed order.'} Default: ${DEFAULT_NIGHT_ORDER}.</p>`,
     { foot: html`<button class="btn" data-a="def" style="margin-right:auto">Reset to default</button><button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save order</button>` });
