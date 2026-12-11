@@ -197,7 +197,7 @@ function need(user, role) {
 }
 
 async function getSettings() {
-  const rows = await q(`select key, value from settings where key not like 'pvdoc:%' and key not like 'staffphoto:%'`);
+  const rows = await q(`select key, value from settings where key not like 'pvdoc:%' and key not like 'staffphoto:%' and key not like 'staffpast:%'`);
   return Object.fromEntries(rows.map((r) => [r.key, r.value]));
 }
 async function warnDays() {
@@ -1490,7 +1490,7 @@ async function rosterConfig(section) {
 }
 async function checkRowKey(section, key) {
   if (/^s\d+$/.test(key)) {
-    const s = await q1(`select id from roster_staff where id = $1 and section = $2`, [Number(key.slice(1)), section]);
+    const s = await q1(`select id from roster_staff where id = $1 and (section = $2 or exists (select 1 from roster_entries e where e.section = $2 and e.row_key = $3))`, [Number(key.slice(1)), section, key]);
     if (!s) fail(400, 'That person is not on this roster');
   } else if (/^x[a-z0-9]{1,12}$/.test(key)) {
     if (!(await rosterConfig(section)).extras.some((x) => x.key === key)) fail(400, 'Unknown roster row');
@@ -1508,7 +1508,7 @@ route('GET', '/roster-leave', async ({ user, url }) => {
   const date = dateOrNull(url.searchParams.get('date')) || todayMV();
   const rows = await q(
     `select s.section, s.name, s.designation, e.value
-       from roster_entries e join roster_staff s on e.row_key = 's' || s.id and s.section = e.section
+       from roster_entries e join roster_staff s on e.row_key = 's' || s.id
       where e.duty_date = $1 and s.active order by s.section, s.sort_order, s.name`, [date]);
   const people = rows.map((r) => ({ ...r, code: leaveCode(r.value) }))
     .filter((r) => ROSTER_LEAVE_TYPES[r.code])
@@ -1542,8 +1542,12 @@ route('GET', '/roster/:section', async ({ user, params, url }) => {
     `select row_key, duty_date::text as d, value from roster_entries where section = $1 and duty_date between $2 and $3`, [section, prevStart, end]);
   const entries = all.filter((e) => e.d >= start);
   const used = new Set(entries.map((e) => e.row_key));
-  const staff = (await q(`select id, designation, name, sort_order, active, foreign_worker from roster_staff where section = $1 order by sort_order, id`, [section]))
-    .map((s) => ({ ...s, on_week: s.active || used.has('s' + s.id) }));
+  const usedIds = [...used].filter((k) => /^s\d+$/.test(k)).map((k) => +k.slice(1));
+  const pastDes = Object.fromEntries((await q(`select key, value from settings where key = any($1)`, [usedIds.map((i) => 'staffpast:' + i)]))
+    .map((r) => [+r.key.slice(10), JSON.parse(r.value || '{}')[section]]));
+  const staff = (await q(`select id, designation, name, sort_order, active, foreign_worker, section from roster_staff where section = $1 or id = any($2) order by sort_order, id`, [section, usedIds]))
+    .map((s) => (s.section === section ? { ...s, on_week: s.active || used.has('s' + s.id) }
+      : { ...s, designation: pastDes[s.id] || s.designation, active: false, moved: true, now_on: sectionName(s.section), on_week: true }));
   const cells = {};
   const prevCells = {};
   for (const e of all) ((e.d >= start ? cells : prevCells)[e.row_key] ||= {})[e.d] = e.value;
@@ -1616,7 +1620,8 @@ route('PUT', '/roster/:section/bulk', async ({ user, params, body }) => {
   const section = rosterSection(params.section);
   const list = Array.isArray(body.cells) ? body.cells : fail(400, 'Nothing to save');
   if (list.length > 1000) fail(400, 'Too many boxes at once');
-  const staffIds = new Set((await q(`select id from roster_staff where section = $1`, [section])).map((r) => 's' + r.id));
+  const staffIds = new Set([...(await q(`select id from roster_staff where section = $1`, [section])).map((r) => 's' + r.id),
+    ...(await q(`select distinct row_key from roster_entries where section = $1 and row_key like 's%'`, [section])).map((r) => r.row_key)]);
   const extraKeys = new Set((await rosterConfig(section)).extras.map((x) => x.key));
   const clean = list.map((c) => {
     const key = String(c?.row_key || '');
@@ -1663,7 +1668,7 @@ route('POST', '/roster/:section/copy', async ({ user, params, body }) => {
       `insert into roster_entries(section, row_key, duty_date, value, updated_by)
        select e.section, e.row_key, e.duty_date + 7, e.value, $4 from roster_entries e
         where e.section = $1 and e.duty_date between $2 and $3
-          and (e.row_key not like 's%' or exists (select 1 from roster_staff s where 's' || s.id = e.row_key and s.active))
+          and (e.row_key not like 's%' or exists (select 1 from roster_staff s where 's' || s.id = e.row_key and s.active and s.section = e.section))
        returning 1`, [section, from, addDaysISO(from, 6), user.id]);
     return rows.length;
   });
@@ -1758,7 +1763,8 @@ function leaveYear(joined, date) {
 }
 // Leave-type boxes of the given people from one query: { staffId: [{ date, value }] } (dates in order)
 async function leaveRows(staffList, from, to) {
-  const rows = await q(`select e.row_key, e.duty_date::text as date, e.value from roster_entries e join roster_staff s on e.row_key = 's' || s.id and s.section = e.section
+  // a person's boxes on any roster (they may have moved roster; past weeks stay on the old one)
+  const rows = await q(`select e.row_key, e.duty_date::text as date, e.value from roster_entries e join roster_staff s on e.row_key = 's' || s.id
                          where s.id = any($1) and e.duty_date between $2 and $3 and upper(e.value) ~ '^(AL|SL|FRL|NPL)' order by e.duty_date`, [staffList.map((x) => x.id), from, to]);
   const by = {};
   for (const r of rows) (by[r.row_key.slice(1)] ||= []).push(r);
@@ -1860,6 +1866,13 @@ async function nextSort(section, designation) {
   const g = await q1(`select max(sort_order) as n from roster_staff where section = $1 and designation = $2`, [section, designation]);
   return g.n != null ? g.n + 1 : (await q1(`select coalesce(max(sort_order), 0) + 10 as n from roster_staff where section = $1`, [section])).n;
 }
+// Boxes already filled for someone on their roster from a date on (asked before moving them to another roster)
+route('GET', '/staff/:id/roster-ahead', async ({ user, params, url }) => {
+  needPerm(user, 'staff_view');
+  const s0 = await q1(`select id, section from roster_staff where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Not found');
+  const from = dateOrNull(url.searchParams.get('from')) || todayMV();
+  return q1(`select count(*)::int as boxes, min(duty_date)::text as first, max(duty_date)::text as last from roster_entries where section = $1 and row_key = $2 and duty_date >= $3`, [s0.section, 's' + s0.id, from]);
+});
 route('POST', '/staff', async ({ user, body }) => {
   needPerm(user, 'staff_edit', 'You do not have permission to add staff');
   const b = staffBody(body);
@@ -1879,10 +1892,17 @@ route('PUT', '/staff/:id', async ({ user, params, body }) => {
   await needEmployment(b);
   let sort = null;
   if (b.section !== old.section) {
-    // Past rosters are kept per roster: someone with duty already written on one roster stays on it
-    if (await q1(`select 1 as x from roster_entries where section = $1 and row_key = $2 limit 1`, [old.section, 's' + old.id]))
-      fail(400, `${b.name} already has duty on the ${sectionName(old.section)} roster, so they can't be moved to another roster. Add them again as a new staff member on the other roster instead.`);
+    // Moving roster: weeks already written stay on the old roster (and still count for leave);
+    // from now on they appear on the new roster. Boxes already filled on the old roster from the move date on are cleared only when asked (clear_old).
     sort = await nextSort(b.section, b.designation);
+    const from = dateOrNull(body.move_from, 'Move date') || todayMV();
+    // remember the designation they had on the old roster, so its past weeks still show them under it
+    if (old.section !== 'other') {
+      const past = JSON.parse((await q1(`select value from settings where key = $1`, ['staffpast:' + old.id]))?.value || '{}');
+      past[old.section] = old.designation;
+      await q(`insert into settings(key, value) values ($1, $2) on conflict (key) do update set value = excluded.value`, ['staffpast:' + old.id, JSON.stringify(past)]);
+    }
+    if (old.section !== 'other' && body.clear_old === true) await q(`delete from roster_entries where section = $1 and row_key = $2 and duty_date >= $3`, [old.section, 's' + old.id, from]);
   }
   const emp = (await employmentCol()) === 'employment';
   await q(`update roster_staff set section = $2, designation = $3, name = $4, joined_date = $5, foreign_worker = $6, active = $7,
