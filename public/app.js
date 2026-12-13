@@ -3690,7 +3690,7 @@ PAGES.leaveplan = async (view, { query }) => {
     let lastGroup = null;
     const todayLeft = today().startsWith(String(year)) ? pos(today()) / yLen * 100 : null;
     view.innerHTML = html`<div class="page-head"><div><h1>Leave plan</h1><div class="muted small">Everyone's planned leave for the year. New plans start as Requested; approve or reject them here. Approved plans are a plan only — enter the leave on the duty roster when the week comes.</div></div>
-      <div class="spacer"></div><div class="btn-row">${d.can_edit ? html`<button class="btn primary" id="plAdd">${icon('plus')} Plan leave</button>` : ''}<button class="btn" id="plXls">${icon('file-spreadsheet')} Excel</button><button class="btn" data-print>${icon('printer')} Print</button></div></div>
+      <div class="spacer"></div><div class="btn-row">${d.can_edit ? html`<button class="btn primary" id="plAdd">${icon('plus')} Plan leave</button>` : ''}<button class="btn" id="plXls">${icon('file-spreadsheet')} Excel</button><button class="btn" id="plPdf">${icon('file-text')} PDF</button><button class="btn" data-print>${icon('printer')} Print</button></div></div>
       <div class="fin-cards st-cards no-print">
         <div class="fin-card"><span class="muted small">Plans in ${year}</span><b>${n('requested') + n('approved')}</b></div>
         <div class="fin-card"><span class="muted small">Waiting for approval</span><b class="${n('requested') ? 'fin-warn' : ''}">${n('requested')}</b></div>
@@ -3738,9 +3738,25 @@ PAGES.leaveplan = async (view, { query }) => {
     $$('table.pl-list tr[data-pid]', view).forEach((tr) => tr.onclick = (e) => { if (!e.target.closest('button')) open(tr.dataset.pid); });
     $$('[data-st]', view).forEach((b) => b.onclick = (e) => { e.stopPropagation(); busy(b, async () => {
       await PUT('/leave-plans/' + b.dataset.id, { status: b.dataset.st }); toast(b.dataset.st === 'approved' ? 'Approved' : 'Rejected', 'ok'); route(); }); });
-    $('#plXls', view).onclick = () => downloadExcel(`ihc-leave-plan-${year}.xlsx`, ['Staff', 'Designation', 'Roster', 'Leave', 'From', 'To', 'Days', 'Status', 'Note', 'Added by', 'Approved / rejected by'],
-      shown.map((p) => { const x = staffById[p.staff_id]; return [x.name, x.designation, x.roster, p.code, fmtDate(p.date_from), fmtDate(p.date_to), isoDays(p.date_from, p.date_to), PLAN_ST[p.status][0], p.note || '', p.created_by || '', p.decided_by || '']; }),
-      { title: `Leave plan ${year}`, period: `As of ${fmtDate(today())}`, tint: (r) => (r[7] === 'Requested' ? 'warn' : r[7] === 'Rejected' ? 'bad' : null) });
+    // Excel and PDF look like the chart: what is shown now (filters applied)
+    const exportModel = () => {
+      const groups = [];
+      for (const x of staff) {
+        let g = groups[groups.length - 1];
+        if (!g || g.name !== x.roster) groups.push(g = { name: x.roster, rows: [] });
+        g.rows.push({ name: x.name, designation: x.designation, plans: shown.filter((p) => p.staff_id === x.id).map((p) => ({ from: p.date_from, to: p.date_to, code: p.code, status: p.status, note: p.note })) });
+      }
+      const stLabel = { open: 'Requested & approved', requested: 'Waiting for approval', approved: 'Approved', rejected: 'Rejected', all: 'All plans' }[st];
+      return {
+        org: [(S.settings.center_name || '').toUpperCase(), (S.settings.center_address || '').toUpperCase()],
+        title: `LEAVE PLAN ${year}`, period: `${stLabel}${roster ? ' · ' + (ROSTERS[roster] || 'Not on a duty roster') : ''}${q.trim() ? ` · search “${q.trim()}”` : ''} · as of ${fmtDate(today())}`,
+        year, today: today(), holidays: (d.holidays || []).map((h) => h.date), groups,
+        list: shown.map((p) => { const x = staffById[p.staff_id]; return { staff: x.name, designation: x.designation, roster: x.roster, code: p.code, type: d.types.find((t) => t.code === p.code)?.name || '',
+          from: p.date_from, to: p.date_to, days: isoDays(p.date_from, p.date_to), status: p.status, note: p.note, by: p.created_by, decided: p.decided_by }; }),
+      };
+    };
+    $('#plXls', view).onclick = (e) => busy(e.currentTarget, async () => { const { downloadPlanXlsx } = await import('./plan-export.js'); await downloadPlanXlsx(exportModel(), `ihc-leave-plan-${year}.xlsx`); });
+    $('#plPdf', view).onclick = (e) => busy(e.currentTarget, async () => { const { downloadPlanPdf } = await import('./plan-export.js'); await downloadPlanPdf(exportModel(), `ihc-leave-plan-${year}.pdf`); });
   };
   draw();
 };

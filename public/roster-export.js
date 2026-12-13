@@ -56,7 +56,7 @@ function styleBook() {
       if (seen.has(key)) return seen.get(key);
       const font = `<font>${o.b ? '<b/>' : ''}${o.i ? '<i/>' : ''}${o.u ? '<u/>' : ''}<sz val="${o.sz || 10}"/><color rgb="FF${o.color || COLORS.text}"/><name val="${o.font || 'Calibri'}"/><family val="${o.font ? 1 : 2}"/></font>`;
       const fill = o.fill ? `<fill><patternFill patternType="solid"><fgColor rgb="FF${o.fill}"/><bgColor indexed="64"/></patternFill></fill>` : fills[0];
-      const line = (side) => (o.border === 'all' || o.border === side ? `<${side} style="${(o.thick && o.border === 'all') || (o.topThick && side === 'top') ? 'medium' : 'thin'}"><color rgb="FF${COLORS.border}"/></${side}>` : `<${side}/>`);
+      const line = (side) => (o.border === 'all' || o.border === side ? `<${side} style="${(o.thick && o.border === 'all') || (o.topThick && side === 'top') || (o.leftThick && side === 'left') ? 'medium' : 'thin'}"><color rgb="FF${(o.leftThick && side === 'left' && o.bcThick) || o.bc || COLORS.border}"/></${side}>` : `<${side}/>`);
       const border = o.border ? `<border>${line('left')}${line('right')}${line('top')}${line('bottom')}<diagonal/></border>` : borders[0];
       const f = idx(fonts, font), fi = idx(fills, fill), bo = idx(borders, border);
       xfs.push(`<xf numFmtId="49" fontId="${f}" fillId="${fi}" borderId="${bo}" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="${o.h || 'center'}" vertical="${o.v || 'center'}"${o.wrap ? ' wrapText="1"' : ''}${o.h === 'left' && o.border ? ' indent="1"' : ''}/></xf>`);
@@ -368,3 +368,6 @@ export async function downloadRosterPdf(model, filename) {
   if (typeof document !== 'undefined') download(blob, filename);
   return blob;
 }
+
+// Shared with the leave plan export (plan-export.js)
+export const pdfTools = { textW, pdfStr, rgb, wrap, bin, FONT_NAME, FONT_REF, COLORS, download, styleBook };

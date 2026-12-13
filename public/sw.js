@@ -5,9 +5,9 @@
 //    is used only when there is no connection (or the connection is too slow to answer).
 //  - Nothing is ever saved offline: changes (POST / PUT / DELETE) need a connection.
 //  - Signing out deletes the saved data from the device (see clearOfflineData in app.js).
-const SHELL = 'ihc-shell-v22';
+const SHELL = 'ihc-shell-v23';
 const DATA = 'ihc-data-v1';
-const SHELL_FILES = ['/', '/index.html', '/app.js', '/styles.css', '/icons.js', '/xlsx.js', '/roster-export.js',
+const SHELL_FILES = ['/', '/index.html', '/app.js', '/styles.css', '/icons.js', '/xlsx.js', '/roster-export.js', '/plan-export.js',
   '/manifest.webmanifest', '/fonts/inter-latin-var.woff2', '/fonts/faruma-pv.woff2', '/img/ihc-logo.png', '/img/logos.jpg', '/img/emblem.jpg',
   '/pv.js', '/anniv.js', '/pv-template.js', '/favicon.ico', '/apple-touch-icon.png', '/img/app-icon-192.png'];
 // Query values that only pick a date or week: if the exact screen was never saved,
