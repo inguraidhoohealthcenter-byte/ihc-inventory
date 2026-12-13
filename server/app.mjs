@@ -113,7 +113,7 @@ const ROLES = Object.keys(ROLE_RANK);
 // What a non-admin account may do. Administrators can do everything, including managing user accounts.
 const PERMS = ['stock_view', 'stock_issue', 'stock_manage', 'equipment_view', 'equipment_log', 'equipment_manage',
   'roster_view_hca', 'roster_edit_hca', 'roster_view_nurses', 'roster_edit_nurses', 'roster_view_doctors', 'roster_edit_doctors',
-  'leave_view', 'leave_edit', 'reports', 'settings', 'anniv_view', 'anniv_edit', 'staff_view', 'staff_edit',
+  'leave_view', 'leave_edit', 'leaveplan_view', 'leaveplan_edit', 'leaveplan_approve', 'reports', 'settings', 'anniv_view', 'anniv_edit', 'staff_view', 'staff_edit',
   'pv', 'petty_view', 'petty_edit', 'budget_view', 'budget_edit', 'stafffund_view', 'stafffund_edit', 'fin_report'];
 // Access lists saved before the finance and anniversary choices existed carry no '_v2' mark:
 // they keep what they could do then (everyone saw anniversaries; 'pv' covered all the finance pages).
@@ -128,11 +128,18 @@ function olderPerms(list) {
   return p;
 }
 // Older access lists saved with '_v2' (before the Staff page) get Staff access from what they could already do
+// Each time a module gets its own access choices, lists saved before that get them from what they could already do.
+// The marks '_v3', '_v4' ... say which of these steps a saved list has already been through.
 function v2Perms(list) {
-  if (list.includes('_v3')) return list;
   const p = [...list];
-  if (list.some((x) => x === 'leave_edit' || x.startsWith('roster_edit_'))) p.push('staff_view', 'staff_edit');
-  else if (list.some((x) => x === 'leave_view' || x.startsWith('roster_view_'))) p.push('staff_view');
+  if (!list.includes('_v3')) { // Staff page
+    if (list.some((x) => x === 'leave_edit' || x.startsWith('roster_edit_'))) p.push('staff_view', 'staff_edit');
+    else if (list.some((x) => x === 'leave_view' || x.startsWith('roster_view_'))) p.push('staff_view');
+  }
+  if (!list.includes('_v4')) { // Leave plan (was part of leave balance access)
+    if (list.includes('leave_view') || list.includes('leave_edit')) p.push('leaveplan_view');
+    if (list.includes('leave_edit')) p.push('leaveplan_edit', 'leaveplan_approve');
+  }
   return p;
 }
 // Accounts made before access lists existed: work out their access from the old role
@@ -147,7 +154,7 @@ function legacyPerms(u) {
 function permsOf(u) {
   if (!u) return new Set();
   if (u.role === 'admin') return new Set(PERMS);
-  const list = Array.isArray(u.permissions) ? (u.permissions.includes(PERMS_V2) ? v2Perms(u.permissions) : olderPerms(u.permissions)) : olderPerms(legacyPerms(u));
+  const list = Array.isArray(u.permissions) ? (u.permissions.includes(PERMS_V2) ? v2Perms(u.permissions) : v2Perms(olderPerms(u.permissions))) : v2Perms(olderPerms(legacyPerms(u)));
   return new Set(list.filter((x) => PERMS.includes(x)));
 }
 const can = (u, p) => !!u && (u.role === 'admin' || (Array.isArray(p) ? p.some((x) => permsOf(u).has(x)) : permsOf(u).has(p)));
@@ -165,8 +172,9 @@ function cleanPerms(list) {
   if (set.has('leave_edit')) set.add('leave_view');
   if (set.has('anniv_edit')) set.add('anniv_view');
   if (set.has('staff_edit')) set.add('staff_view');
+  if (set.has('leaveplan_edit') || set.has('leaveplan_approve')) set.add('leaveplan_view');
   for (const f of ['petty', 'budget', 'stafffund']) if (set.has(f + '_edit')) set.add(f + '_view');
-  return [...PERMS.filter((x) => set.has(x)), PERMS_V2, '_v3'];
+  return [...PERMS.filter((x) => set.has(x)), PERMS_V2, '_v3', '_v4'];
 }
 
 async function createSession(userId) {
@@ -2046,7 +2054,7 @@ async function needPlans() {
 }
 const PLAN_STATUS = ['requested', 'approved', 'rejected'];
 route('GET', '/leave-plans', async ({ user, url }) => {
-  needPerm(user, 'leave_view');
+  needPerm(user, 'leaveplan_view');
   await needPlans();
   const year = /^\d{4}$/.test(url.searchParams.get('year') || '') ? +url.searchParams.get('year') : +todayMV().slice(0, 4);
   const from = `${year}-01-01`, to = `${year}-12-31`;
@@ -2057,7 +2065,7 @@ route('GET', '/leave-plans', async ({ user, url }) => {
     from leave_plans p left join users c on c.id = p.created_by left join users d on d.id = p.decided_by
     where p.date_to >= $1 and p.date_from <= $2 order by p.date_from, p.id`, [from, to]);
   return { year, staff: staff.map((x) => ({ ...x, roster: sectionName(x.section) })), plans, types: await leaveEntitlements(),
-    holidays: (await publicHolidays()).filter((h) => h.date >= from && h.date <= to), can_edit: can(user, 'leave_edit') };
+    holidays: (await publicHolidays()).filter((h) => h.date >= from && h.date <= to), can_edit: can(user, 'leaveplan_edit'), can_approve: can(user, 'leaveplan_approve') };
 });
 async function planBody(body) {
   const types = await leaveEntitlements();
@@ -2070,21 +2078,31 @@ async function planBody(body) {
   return { code, from, to, note: str(body.note, 300) };
 }
 route('POST', '/leave-plans', async ({ user, body }) => {
-  needPerm(user, 'leave_edit', 'You do not have permission to plan leave');
+  needPerm(user, 'leaveplan_edit', 'You do not have permission to plan leave');
   await needPlans();
   const s = await leaveStaff(body.staff_id);
   const b = await planBody(body);
-  const status = PLAN_STATUS.includes(body.status) ? body.status : 'requested';
+  // only approvers can add a plan that is already approved / rejected
+  const status = PLAN_STATUS.includes(body.status) && can(user, 'leaveplan_approve') ? body.status : 'requested';
   return q1(`insert into leave_plans(staff_id, code, date_from, date_to, status, note, created_by, decided_by, decided_at)
     values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
     [s.id, b.code, b.from, b.to, status, b.note, user.id, status === 'requested' ? null : user.id, status === 'requested' ? null : new Date()]);
 });
 route('PUT', '/leave-plans/:id', async ({ user, params, body }) => {
-  needPerm(user, 'leave_edit', 'You do not have permission to plan leave');
+  if (!user) fail(401, 'Please sign in');
   await needPlans();
   const old = await q1(`select id, code, date_from::text as date_from, date_to::text as date_to, note, status from leave_plans where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Plan not found');
-  const b = body.status && Object.keys(body).length === 1 ? null : await planBody(body);
-  const status = body.status === undefined ? old.status : PLAN_STATUS.includes(body.status) ? body.status : fail(400, 'Unknown status');
+  const onlyStatus = body.status && Object.keys(body).length === 1;
+  if (!onlyStatus) needPerm(user, 'leaveplan_edit', 'You do not have permission to change leave plans');
+  const b = onlyStatus ? null : await planBody(body);
+  let status = body.status === undefined ? old.status : PLAN_STATUS.includes(body.status) ? body.status : fail(400, 'Unknown status');
+  const approver = can(user, 'leaveplan_approve');
+  if (status !== old.status && !approver) {
+    if (onlyStatus) fail(403, 'You do not have permission to approve or reject leave plans');
+    status = old.status;
+  }
+  // someone who cannot approve changes the dates or leave of an approved / rejected plan: it goes back to Requested
+  if (!approver && b && old.status !== 'requested' && (b.code !== old.code || b.from !== old.date_from || b.to !== old.date_to)) status = 'requested';
   const decided = status !== old.status;
   await q(`update leave_plans set code = $2, date_from = $3, date_to = $4, note = $5, status = $6,
       decided_by = case when $7 then $8 else decided_by end, decided_at = case when $7 then now() else decided_at end where id = $1`,
@@ -2092,8 +2110,10 @@ route('PUT', '/leave-plans/:id', async ({ user, params, body }) => {
   return { ok: true };
 });
 route('DELETE', '/leave-plans/:id', async ({ user, params }) => {
-  needPerm(user, 'leave_edit', 'You do not have permission to plan leave');
+  needPerm(user, 'leaveplan_edit', 'You do not have permission to delete leave plans');
   await needPlans();
+  const old = await q1(`select status from leave_plans where id = $1`, [intOrNull(params.id)]);
+  if (old && old.status === 'approved') needPerm(user, 'leaveplan_approve', 'Only someone who can approve leave plans can delete an approved plan');
   await q(`delete from leave_plans where id = $1`, [intOrNull(params.id)]);
   return { ok: true };
 });
