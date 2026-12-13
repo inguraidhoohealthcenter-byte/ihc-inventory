@@ -2027,9 +2027,18 @@ route('DELETE', '/leave-staff/:id/leave', async ({ user, params, url }) => {
   needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
   const s = await leaveStaff(params.id);
   const date = dateOrNull(url.searchParams.get('date'), 'Date') ?? fail(400, 'Choose a date');
-  // only leave is removed here, never a shift
-  await q(`delete from roster_entries where section = $3 and row_key = $1 and duty_date = $2 and upper(value) ~ '^(AL|SL|FRL|ML|PL|SPL|NPL)'`, ['s' + s.id, date, s.section]);
+  // only leave is removed here, never a shift (on whichever roster it was written, in case they moved roster)
+  await q(`delete from roster_entries where row_key = $1 and duty_date = $2 and upper(value) ~ '^(AL|SL|FRL|ML|PL|SPL|NPL)'`, ['s' + s.id, date]);
   return { ok: true };
+});
+// Remove all the leave days shown in someone's leave details at once (only leave, never a shift)
+route('POST', '/leave-staff/:id/leave-remove', async ({ user, params, body }) => {
+  needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
+  const s = await leaveStaff(params.id);
+  const dates = (Array.isArray(body.dates) ? body.dates : []).slice(0, 1000).map((d) => dateOrNull(d, 'Date')).filter(Boolean);
+  if (!dates.length) fail(400, 'No leave days to remove');
+  const r = await q(`delete from roster_entries where row_key = $1 and duty_date = any($2::date[]) and upper(value) ~ '^(AL|SL|FRL|ML|PL|SPL|NPL)' returning duty_date`, ['s' + s.id, dates]);
+  return { removed: r.length };
 });
 route('PUT', '/leave-entitlements', async ({ user, body }) => {
   needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
