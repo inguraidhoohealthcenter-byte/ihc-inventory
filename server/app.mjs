@@ -1585,17 +1585,23 @@ async function publicHolidays() {
   if (!r) return DEFAULT_HOLIDAYS;
   try { const v = JSON.parse(r.value); return Array.isArray(v) ? v : DEFAULT_HOLIDAYS; } catch { return DEFAULT_HOLIDAYS; }
 }
-// date -> holiday name, for leave that is not deducted on public holidays
-const holidayMap = async () => new Map((await publicHolidays()).map((h) => [h.date, h.name || 'Public holiday']));
+// Foreign staff: annual leave is not deducted on Fridays and on these holidays only (first day of Ramazan, Eid-ul Fithr
+// and Eid-ul Al-haa, not the extra holiday days). Saturdays, New Year's Day and every other holiday are deducted.
+// Each holiday can override this in Settings (foreign_free true / false); otherwise it is worked out from the name.
+const FOREIGN_FREE_NAME = /mawlid|birth of (the )?prophet|embraced islam|convert(ed|ing)? to islam|independence|qaumee|national day|first (day )?of rama[zd]h?an|victory day|republic day|hajj|eid/i;
+const foreignFree = (h) => (typeof h.foreign_free === 'boolean' ? h.foreign_free : FOREIGN_FREE_NAME.test(h.name || '') && !/holiday/i.test(h.name || ''));
+// date -> { name, foreign_free }, for leave that is not deducted on public holidays
+const holidayMap = async () => new Map((await publicHolidays()).map((h) => [h.date, { name: h.name || 'Public holiday', foreign_free: foreignFree(h) }]));
 route('GET', '/holidays', async ({ user }) => {
   need(user, 'viewer');
-  return { holidays: (await publicHolidays()).sort((a, b) => a.date.localeCompare(b.date)) };
+  return { holidays: (await publicHolidays()).map((h) => ({ ...h, foreign_free: foreignFree(h), foreign_set: typeof h.foreign_free === 'boolean' })).sort((a, b) => a.date.localeCompare(b.date)) };
 });
 route('PUT', '/holidays', async ({ user, body }) => {
   needPerm(user, 'settings');
   const list = (Array.isArray(body.holidays) ? body.holidays : []).slice(0, 500).map((h) => ({
     date: dateOrNull(h?.date, 'Date') ?? fail(400, 'Every holiday needs a date'),
     name: reqStr(h?.name, 'Holiday name', 80),
+    ...(typeof h?.foreign_free === 'boolean' && h?.foreign_set ? { foreign_free: h.foreign_free } : {}),
   }));
   const seen = new Set();
   const clean = list.filter((h) => !seen.has(h.date) && seen.add(h.date)).sort((a, b) => a.date.localeCompare(b.date));
@@ -1807,7 +1813,11 @@ function leaveFor(staff, date, types0, entries, adjs, holidays = new Map()) {
     const t = types.find((x) => x.code === code);
     if (!t || (adj[code] && r.date <= adj[code].as_of)) continue;
     if (code === 'AL') {
-      const free = holidays.get(r.date) || AL_FREE_DOW[new Date(r.date + 'T00:00:00Z').getUTCDay()];
+      const dow = new Date(r.date + 'T00:00:00Z').getUTCDay(), hol = holidays.get(r.date);
+      // local staff: Fridays, Saturdays and all public holidays are free; foreign staff: Fridays and their listed holidays only
+      const free = staff.foreign_worker
+        ? (hol?.foreign_free ? hol.name : dow === 5 ? 'Friday' : null)
+        : hol?.name || AL_FREE_DOW[dow];
       if (free) { days.push({ date: r.date, code, value: r.value, count: null, not_counted: free }); continue; }
     }
     used[code] += 1;
