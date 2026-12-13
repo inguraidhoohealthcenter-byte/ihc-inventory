@@ -3462,7 +3462,8 @@ async function leaveDetail(id, date, canEdit) {
           ${r.types.filter((t) => !t.unpaid).map((t) => { const a = r.balance[t.code].adjusted; return html`<div><label>${t.code} days left <span class="muted small">(of ${t.days})</span></label><input type="number" step="0.5" min="-366" max="366" name="${t.code}" value="${a ? t.days - a.used : ''}" placeholder="from rosters"></div>`; })}
         </div>
         <div style="margin-top:10px;display:flex;gap:8px;align-items:center"><button class="btn primary">Save adjustment</button>${adj.length ? html`<span class="small muted">Last set by ${adj[0].updated_by || '—'} on ${adj[0].updated_at}</span>` : ''}</div></form></details>` : ''}
-    ${r.days.length ? html`<h3 class="bal-h3">${r.other ? (adj.length ? 'Leave recorded after the adjustment' : 'Leave recorded') : adj.length ? 'Leave from the rosters after the adjustment' : 'Leave from the rosters'}</h3><div class="table-wrap"><table class="bal-days"><thead><tr><th>Date</th><th>Leave</th><th class="num">Day no.</th><th></th>${canEdit ? html`<th></th>` : ''}</tr></thead><tbody>
+    ${r.days.length ? html`<div class="bal-h3row"><h3 class="bal-h3">${r.other ? (adj.length ? 'Leave recorded after the adjustment' : 'Leave recorded') : adj.length ? 'Leave from the rosters after the adjustment' : 'Leave from the rosters'} <span class="muted small">· ${r.days.length} day${r.days.length === 1 ? '' : 's'}</span></h3>
+      ${canEdit ? html`<button class="btn small danger" id="balDelAll">${icon('trash-2')} Remove all</button>` : ''}</div><div class="table-wrap"><table class="bal-days"><thead><tr><th>Date</th><th>Leave</th><th class="num">Day no.</th><th></th>${canEdit ? html`<th></th>` : ''}</tr></thead><tbody>
       ${r.days.map((x) => html`<tr class="${x.no_pay ? 'bal-nprow' : ''}"><td class="bd-date"><span class="nowrap">${fmtDate(x.date)}</span> <span class="muted small">${new Date(x.date + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' })}</span></td>
         <td class="bd-code"><strong>${x.code}</strong> <span class="muted small">${r.types.find((t) => t.code === x.code).name}</span></td><td class="num bd-no">${x.not_counted ? '—' : x.count}</td><td class="bd-note">${x.no_pay ? html`<span class="badge bad">No pay</span>` : x.not_counted ? html`<span class="badge">Not deducted · ${x.not_counted}</span>` : ''}</td>${canEdit ? html`<td class="bd-del"><button class="btn small" data-deldate="${x.date}" aria-label="Remove leave on ${fmtDate(x.date)}">Remove</button></td>` : ''}</tr>`)}
       </tbody></table></div>` : html`<div class="empty">No leave ${r.other ? 'recorded' : 'in the rosters'} ${adj.length ? 'after the adjustment' : 'in this leave year'}.</div>`}`,
@@ -3478,6 +3479,12 @@ async function leaveDetail(id, date, canEdit) {
       toast(`${res.days} day${res.days === 1 ? '' : 's'} of ${f.code.value} recorded`, 'ok'); m.close(); await route(); leaveDetail(id, date, canEdit);
     }); };
     $('#lf', m.el).from.onchange = (e) => { const to = $('#lf', m.el).to; if (!to.value || to.value < e.target.value) to.value = e.target.value; };
+    $('#balDelAll', m.el)?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
+      const ds = r.days.map((x) => x.date);
+      if (!(await confirmBox('Remove all leave', `Remove all ${ds.length} leave day${ds.length === 1 ? '' : 's'} of ${r.name} shown here (${fmtDate(ds[0])} – ${fmtDate(ds[ds.length - 1])})? ${r.other ? '' : 'The leave boxes on the duty roster become empty; shifts are not touched. '}This cannot be undone.`, 'Remove all'))) return;
+      const res = await POST(`/leave-staff/${id}/leave-remove`, { dates: ds });
+      toast(`${res.removed} leave day${res.removed === 1 ? '' : 's'} removed`, 'ok'); m.close(); await route(); leaveDetail(id, date, canEdit);
+    }));
     $$('[data-deldate]', m.el).forEach((b) => b.onclick = () => busy(b, async () => {
       await api('DELETE', `/leave-staff/${id}/leave?date=${b.dataset.deldate}`);
       toast('Leave day removed', 'ok'); m.close(); await route(); leaveDetail(id, date, canEdit);
