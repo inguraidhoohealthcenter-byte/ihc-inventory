@@ -120,7 +120,6 @@ export async function downloadPlanXlsx(model, filename) {
 <mergeCells count="${merges.length}">${merges.map((m) => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>
 <pageMargins left="0.3" right="0.3" top="0.4" bottom="0.4" header="0.2" footer="0.2"/>
 <pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>
-<printOptions/>
 ${logo ? logo.sheetTag.replace('rId1', 'rIdLogo') : ''}
 </worksheet>` });
   }
