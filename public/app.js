@@ -3401,12 +3401,13 @@ PAGES.leave = async (view, { query }) => {
       <div class="btn-row">${can('staff_view') ? html`<a class="btn" href="#/staff">${icon('users')} Staff list</a>` : ''}${d.can_edit ? html`<button class="btn" id="ent">${icon('calendar-range')} Leave days per year</button>` : ''}<button class="btn" id="xls">${icon('file-spreadsheet')} Export Excel</button><button class="btn" data-print>${icon('printer')} Print</button></div></div>
     ${missing ? html`<div class="rule-warn no-print" style="margin-bottom:14px">${missing} staff ${missing === 1 ? 'has' : 'have'} no joining date yet, so their leave is counted for the calendar year (January – December). ${d.can_edit ? 'Click a name to add the joining date.' : ''}</div>` : ''}
     <div class="panel"><div class="panel-body no-print"><form class="filters" id="f">
+      <div class="grow search"><label>Search</label>${icon('search')}<input type="search" name="q" id="balQ" value="${query.get('q') || ''}" placeholder="Name or designation" autocomplete="off"></div>
       <div><label>Balance on</label><input type="date" name="date" value="${date}"></div>
       <div><label>Roster</label><select name="roster"><option value="">All staff</option>${Object.entries(ROSTERS).map(([k, l]) => html`<option value="${k}" ${k === section ? raw('selected') : ''}>${l}</option>`)}<option value="other" ${section === 'other' ? raw('selected') : ''}>Not on a duty roster</option></select></div>
       <div><button class="btn primary">Show</button></div></form>
       <div class="bal-legend small">${d.types.map((t) => html`<span><b>${t.code}</b> ${t.name}: ${t.unpaid ? 'no allowance, every day is no pay' : `${t.days} days a year`}</span>`)}</div></div>
     <div class="table-wrap"><table class="bal-table"><thead><tr><th>Name</th><th>Joined</th><th>Leave year</th>${d.types.map((t) => html`<th class="num">${t.code}<div class="small muted" style="text-transform:none;letter-spacing:0">${t.name}</div></th>`)}</tr></thead>
-      <tbody>${list.length ? list.map((s) => html`<tr class="clickable" data-id="${s.id}"><td><strong>${s.name}</strong><div class="small muted">${s.designation}${s.foreign_worker ? html` · <span class="badge">foreign</span>` : ''}${s.section === 'other' ? html` · <span class="badge info">not on a roster</span>` : ''}</div></td>
+      <tbody>${list.length ? list.map((s) => html`<tr class="clickable" data-id="${s.id}" data-find="${[s.name, s.designation, s.roster].join(' ').toLowerCase()}"><td><strong>${s.name}</strong><div class="small muted">${s.designation}${s.foreign_worker ? html` · <span class="badge">foreign</span>` : ''}${s.section === 'other' ? html` · <span class="badge info">not on a roster</span>` : ''}</div></td>
         <td class="nowrap">${s.joined_date ? fmtDate(s.joined_date) : html`<span class="badge warn">Not set</span>`}</td>
         <td class="small nowrap">${balYear(s.year)}${s.year.contract ? html`<div class="muted">contract period${s.year.ended ? ' · ended' : s.year.not_started ? ' · not started' : ''}</div>` : s.year.calendar ? html`<div class="muted">calendar year</div>` : s.year.not_started ? html`<div class="muted">starts later</div>` : ''}</td>
         ${d.types.map((t) => cell(s.balance[t.code], t))}</tr>`) : html`<tr><td colspan="${3 + d.types.length}" class="empty">${section === 'other' ? 'No staff here yet. Add them on the Staff page.' : 'No staff found.'}</td></tr>`}</tbody></table></div></div>`.s;
@@ -3414,9 +3415,24 @@ PAGES.leave = async (view, { query }) => {
   f.onsubmit = (e) => { e.preventDefault(); location.hash = `#/leave?${new URLSearchParams([...new FormData(f)].filter(([, v]) => v))}`; };
   f.elements.roster.onchange = () => f.requestSubmit();
   $$('tr[data-id]', view).forEach((tr) => tr.onclick = () => leaveDetail(+tr.dataset.id, date, d.can_edit));
+  // search: narrows the list as you type (kept in the address so it stays after "Show" or going back)
+  const tbody = $('table.bal-table tbody', view);
+  const noMatch = document.createElement('tr'); noMatch.innerHTML = `<td colspan="${3 + d.types.length}" class="empty">No staff match your search.</td>`;
+  const applySearch = () => {
+    const words = f.elements.q.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    let shown = 0;
+    $$('tr[data-id]', tbody).forEach((tr) => { const ok = words.every((w) => tr.dataset.find.includes(w)); tr.hidden = !ok; if (ok) shown++; });
+    if (!shown && list.length) tbody.append(noMatch); else noMatch.remove();
+    const qs = new URLSearchParams(location.hash.split('?')[1] || '');
+    if (f.elements.q.value.trim()) qs.set('q', f.elements.q.value.trim()); else qs.delete('q');
+    history.replaceState(null, '', '#/leave' + (qs.toString() ? '?' + qs : ''));
+  };
+  f.elements.q.addEventListener('input', applySearch);
+  if (f.elements.q.value) applySearch();
+  const shownList = () => list.filter((s) => !$(`tr[data-id="${s.id}"]`, tbody)?.hidden);
   $('#xls', view).onclick = () => downloadExcel(`ihc-leave-balance-${date}.xlsx`,
     ['Name', 'Designation', 'Roster', 'Joined', 'Leave year from', 'Leave year to', ...d.types.flatMap((t) => [`${t.code} entitled`, `${t.code} used`, `${t.code} left`, `${t.code} no pay`])],
-    list.map((s) => [s.name, s.designation, s.roster, s.joined_date ? fmtDate(s.joined_date) : 'Not set', fmtDate(s.year.start), fmtDate(s.year.end),
+    shownList().map((s) => [s.name, s.designation, s.roster, s.joined_date ? fmtDate(s.joined_date) : 'Not set', fmtDate(s.year.start), fmtDate(s.year.end),
       ...d.types.flatMap((t) => { const b = s.balance[t.code]; return t.unpaid ? ['', b.used, '', b.no_pay] : [b.entitled, b.used, b.left, b.no_pay]; })]),
     { title: 'Leave balance', period: `Balance on ${fmtDate(date)}` });
   if ($('#ent', view)) $('#ent', view).onclick = () => {

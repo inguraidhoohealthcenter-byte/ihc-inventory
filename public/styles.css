@@ -1053,3 +1053,4 @@ table.cardify tr.eq-cat td { border: 0; background: transparent; padding: 0; mar
   table.bal-days tr.bal-nprow td { background: transparent; }
 }
 .bal-h3row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; } .bal-h3row .bal-h3 { flex: 1; }
+tr[hidden] { display: none !important; }
