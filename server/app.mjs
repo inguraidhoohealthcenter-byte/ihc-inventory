@@ -2040,6 +2040,63 @@ route('POST', '/leave-staff/:id/leave-remove', async ({ user, params, body }) =>
   const r = await q(`delete from roster_entries where row_key = $1 and duty_date = any($2::date[]) and upper(value) ~ '^(AL|SL|FRL|ML|PL|SPL|NPL)' returning duty_date`, ['s' + s.id, dates]);
   return { removed: r.length };
 });
+// ----- Leave plan: planned leave per staff member (Requested -> Approved / Rejected). Table from supabase/leave-plans.sql -----
+async function needPlans() {
+  if (!(await q1(`select to_regclass('public.leave_plans') as t`)).t) fail(503, 'The leave plan is not set up yet. Run supabase/leave-plans.sql in Supabase first.');
+}
+const PLAN_STATUS = ['requested', 'approved', 'rejected'];
+route('GET', '/leave-plans', async ({ user, url }) => {
+  needPerm(user, 'leave_view');
+  await needPlans();
+  const year = /^\d{4}$/.test(url.searchParams.get('year') || '') ? +url.searchParams.get('year') : +todayMV().slice(0, 4);
+  const from = `${year}-01-01`, to = `${year}-12-31`;
+  const staff = await q(`select id, name, designation, section, foreign_worker from roster_staff where active and ${await employmentCol()} <> 'temporary'
+    order by case section when 'hca' then 1 when 'nurses' then 2 when 'doctors' then 3 else 4 end, sort_order, name`);
+  const plans = await q(`select p.id, p.staff_id, p.code, p.date_from::text as date_from, p.date_to::text as date_to, p.status, p.note,
+      p.created_at, c.full_name as created_by, p.decided_at, d.full_name as decided_by
+    from leave_plans p left join users c on c.id = p.created_by left join users d on d.id = p.decided_by
+    where p.date_to >= $1 and p.date_from <= $2 order by p.date_from, p.id`, [from, to]);
+  return { year, staff: staff.map((x) => ({ ...x, roster: sectionName(x.section) })), plans, types: await leaveEntitlements(),
+    holidays: (await publicHolidays()).filter((h) => h.date >= from && h.date <= to), can_edit: can(user, 'leave_edit') };
+});
+async function planBody(body) {
+  const types = await leaveEntitlements();
+  const code = String(body.code || '').toUpperCase();
+  if (!types.some((t) => t.code === code)) fail(400, 'Choose the type of leave');
+  const from = dateOrNull(body.date_from, 'From') ?? fail(400, 'Choose the first day');
+  const to = dateOrNull(body.date_to, 'To') || from;
+  if (to < from) fail(400, 'The last day must be on or after the first day');
+  if (Date.parse(to) - Date.parse(from) > 366 * 86400000) fail(400, 'A plan can be at most one year long');
+  return { code, from, to, note: str(body.note, 300) };
+}
+route('POST', '/leave-plans', async ({ user, body }) => {
+  needPerm(user, 'leave_edit', 'You do not have permission to plan leave');
+  await needPlans();
+  const s = await leaveStaff(body.staff_id);
+  const b = await planBody(body);
+  const status = PLAN_STATUS.includes(body.status) ? body.status : 'requested';
+  return q1(`insert into leave_plans(staff_id, code, date_from, date_to, status, note, created_by, decided_by, decided_at)
+    values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
+    [s.id, b.code, b.from, b.to, status, b.note, user.id, status === 'requested' ? null : user.id, status === 'requested' ? null : new Date()]);
+});
+route('PUT', '/leave-plans/:id', async ({ user, params, body }) => {
+  needPerm(user, 'leave_edit', 'You do not have permission to plan leave');
+  await needPlans();
+  const old = await q1(`select id, code, date_from::text as date_from, date_to::text as date_to, note, status from leave_plans where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Plan not found');
+  const b = body.status && Object.keys(body).length === 1 ? null : await planBody(body);
+  const status = body.status === undefined ? old.status : PLAN_STATUS.includes(body.status) ? body.status : fail(400, 'Unknown status');
+  const decided = status !== old.status;
+  await q(`update leave_plans set code = $2, date_from = $3, date_to = $4, note = $5, status = $6,
+      decided_by = case when $7 then $8 else decided_by end, decided_at = case when $7 then now() else decided_at end where id = $1`,
+    [old.id, b ? b.code : old.code, b ? b.from : old.date_from, b ? b.to : old.date_to, b ? b.note : old.note, status, decided, status === 'requested' ? null : user.id]);
+  return { ok: true };
+});
+route('DELETE', '/leave-plans/:id', async ({ user, params }) => {
+  needPerm(user, 'leave_edit', 'You do not have permission to plan leave');
+  await needPlans();
+  await q(`delete from leave_plans where id = $1`, [intOrNull(params.id)]);
+  return { ok: true };
+});
 route('PUT', '/leave-entitlements', async ({ user, body }) => {
   needPerm(user, 'leave_edit', 'You do not have permission to change leave balances');
   const out = {};
