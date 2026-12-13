@@ -438,6 +438,7 @@ const NAV = [
     ['roster/nurses', 'calendar-days', 'Nurses', 'roster:nurses'],
     ['roster/doctors', 'calendar-days', 'CSO', 'roster:doctors'],
     ['leave', 'plane', 'Leave balance', 'leave_view'],
+    ['leaveplan', 'calendar-range', 'Leave plan', 'leave_view'],
     ['anniversaries', 'party-popper', 'Work anniversaries', 'anniv_view'],
   ] },
   { group: 'Reports', items: [['reports', 'chart-column', 'Reports & analytics', 'reports']] },
@@ -600,7 +601,7 @@ async function route() {
   const { page, id, query } = parseHash();
   const key = page === 'roster' ? `roster/${id || 'hca'}` : page;
   $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === key));
-  const bn = { dashboard: 'dashboard', items: 'inventory', receive: 'inventory', issue: 'inventory', movements: 'inventory', assets: 'inventory', roster: 'roster', leave: 'roster', alerts: 'alerts', reports: 'reports', account: 'account' }[page];
+  const bn = { dashboard: 'dashboard', items: 'inventory', receive: 'inventory', issue: 'inventory', movements: 'inventory', assets: 'inventory', roster: 'roster', leave: 'roster', leaveplan: 'roster', staff: 'roster', alerts: 'alerts', reports: 'reports', account: 'account' }[page];
   $$('[data-bn]').forEach((a) => a.classList.toggle('active', a.dataset.bn === bn));
   $('#sb')?.classList.remove('open'); $('#scrim')?.classList.remove('on');
   $('.popover')?.remove();
@@ -3626,6 +3627,120 @@ PAGES.staff = async (view, { query }) => {
     $('#stXls', view).onclick = () => downloadXLSX(`ihc-staff-${today()}.xlsx`, ['Name', 'Designation', 'Duty roster', 'Employment', 'Contract start', 'Contract end', 'Local / Foreign', 'Joined', 'Service', 'Status'],
       list.map((s) => [s.name, s.designation, s.roster, EMP[s.employment] || 'Permanent', s.contract_start || '', s.contract_end || '', s.foreign_worker ? 'Foreign' : 'Local', s.joined_date || '', serviceYears(s.joined_date), s.active ? 'Working' : 'Left']),
       { title: 'Staff — Inguraidhoo Health Center', subtitle: `As of ${fmtDate(today())}`, sheet: 'Staff', text: ['Joined', 'Contract start', 'Contract end'] });
+  };
+  draw();
+};
+
+// ----- Leave plan: everyone's planned leave for the year on one chart; Requested -> Approved / Rejected -----
+const PLAN_ST = { requested: ['Requested', 'warn'], approved: ['Approved', 'ok'], rejected: ['Rejected', 'bad'] };
+const isoDays = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000) + 1;
+function planForm(d, plan, preset = {}) {
+  const isNew = !plan?.id;
+  const p = { code: 'AL', date_from: today(), date_to: today(), status: 'requested', ...preset, ...(plan || {}) };
+  const groups = {};
+  for (const x of d.staff) (groups[x.roster] ||= []).push(x);
+  const m = modal(isNew ? 'Plan leave' : 'Leave plan', html`<form class="form-grid">
+    <div class="full"><label>Staff *</label><select name="staff_id" required ${isNew ? '' : raw('disabled')}><option value="">— Choose —</option>
+      ${Object.entries(groups).map(([g, list]) => html`<optgroup label="${g}">${list.map((x) => html`<option value="${x.id}" ${x.id === p.staff_id ? raw('selected') : ''}>${x.name} — ${x.designation}</option>`)}</optgroup>`)}</select></div>
+    <div><label>Leave type *</label><select name="code">${d.types.map((t) => html`<option value="${t.code}" ${t.code === p.code ? raw('selected') : ''}>${t.code} — ${t.name}</option>`)}</select></div>
+    <div><label>Status</label><select name="status">${Object.entries(PLAN_ST).map(([k, [l]]) => html`<option value="${k}" ${k === p.status ? raw('selected') : ''}>${l}</option>`)}</select></div>
+    <div><label>From *</label><input type="date" name="date_from" required value="${p.date_from}"></div>
+    <div><label>To *</label><input type="date" name="date_to" required value="${p.date_to}"><div class="field-hint" id="plDays"></div></div>
+    <div class="full"><label>Note</label><input name="note" maxlength="300" value="${p.note || ''}" placeholder="e.g. travelling home, exam leave"></div>
+    ${isNew ? '' : html`<div class="full small muted">Added by ${p.created_by || '—'} on ${fmtDate(String(p.created_at).slice(0, 10))}${p.decided_at ? ` · ${PLAN_ST[p.status][0].toLowerCase()} by ${p.decided_by || '—'} on ${fmtDate(String(p.decided_at).slice(0, 10))}` : ''}</div>`}
+  </form>`, { foot: html`${isNew ? '' : html`<button class="btn danger" data-a="del" style="margin-right:auto">Delete</button>`}<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">${isNew ? 'Add plan' : 'Save'}</button>` });
+  const f = $('form', m.el);
+  const days = () => { const a = f.date_from.value, b = f.date_to.value; $('#plDays', m.el).textContent = a && b && b >= a ? `${isoDays(a, b)} calendar day${isoDays(a, b) === 1 ? '' : 's'}` : ''; };
+  f.date_from.addEventListener('change', () => { if (!f.date_to.value || f.date_to.value < f.date_from.value) f.date_to.value = f.date_from.value; days(); });
+  f.date_to.addEventListener('change', days); days();
+  $('[data-a=c]', m.el).onclick = m.close;
+  $('[data-a=del]', m.el)?.addEventListener('click', async () => {
+    if (!(await confirmBox('Delete plan', 'Delete this leave plan? This cannot be undone. Leave already on the duty roster is not changed.', 'Delete'))) return;
+    await api('DELETE', '/leave-plans/' + p.id); m.close(); toast('Plan deleted', 'ok'); route();
+  });
+  $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
+    if (!f.reportValidity()) return;
+    if (f.date_to.value < f.date_from.value) throw new Error('The last day must be on or after the first day');
+    const body = { staff_id: isNew ? +f.staff_id.value : p.staff_id, code: f.code.value, status: f.status.value, date_from: f.date_from.value, date_to: f.date_to.value, note: f.note.value };
+    isNew ? await POST('/leave-plans', body) : await PUT('/leave-plans/' + p.id, body);
+    m.close(); toast(isNew ? 'Leave planned' : 'Saved', 'ok'); route();
+  });
+}
+PAGES.leaveplan = async (view, { query }) => {
+  const thisYear = +today().slice(0, 4);
+  const year = +(query.get('year') || thisYear);
+  let d;
+  try { d = await GET('/leave-plans?year=' + year); }
+  catch (e) { if (e.status === 503) { view.innerHTML = html`<div class="page-head"><div><h1>Leave plan</h1></div></div><div class="rule-warn">${e.message}</div>`.s; return; } throw e; }
+  let roster = query.get('roster') || '', q = query.get('q') || '', st = query.get('st') || 'open', onlyPlans = query.get('only') === '1';
+  const yStart = `${year}-01-01`, yLen = isoDays(yStart, `${year}-12-31`);
+  const pos = (date) => Math.max(0, Math.min(yLen, isoDays(yStart, date) - 1));
+  const months = Array.from({ length: 12 }, (_, i) => { const a = `${year}-${String(i + 1).padStart(2, '0')}-01`; return { a, name: new Date(a + 'T00:00:00Z').toLocaleDateString('en-GB', { month: 'short', timeZone: 'UTC' }), left: pos(a) / yLen * 100 }; });
+  const staffById = Object.fromEntries(d.staff.map((x) => [x.id, x]));
+  const keep = () => { const qs = new URLSearchParams(); if (year !== thisYear) qs.set('year', year); if (roster) qs.set('roster', roster); if (q) qs.set('q', q); if (st !== 'open') qs.set('st', st); if (onlyPlans) qs.set('only', '1'); history.replaceState(null, '', '#/leaveplan' + (qs.toString() ? '?' + qs : '')); };
+  const draw = () => {
+    const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const stOk = (p) => (st === 'all' ? true : st === 'open' ? p.status !== 'rejected' : p.status === st);
+    const plans = d.plans.filter((p) => staffById[p.staff_id] && stOk(p));
+    const staff = d.staff.filter((x) => (!roster || x.section === roster) && words.every((w) => [x.name, x.designation, x.roster].join(' ').toLowerCase().includes(w))
+      && (!onlyPlans || plans.some((p) => p.staff_id === x.id)));
+    const ids = new Set(staff.map((x) => x.id));
+    const shown = plans.filter((p) => ids.has(p.staff_id));
+    const n = (k) => d.plans.filter((p) => staffById[p.staff_id] && p.status === k).length;
+    let lastGroup = null;
+    const todayLeft = today().startsWith(String(year)) ? pos(today()) / yLen * 100 : null;
+    view.innerHTML = html`<div class="page-head"><div><h1>Leave plan</h1><div class="muted small">Everyone's planned leave for the year. New plans start as Requested; approve or reject them here. Approved plans are a plan only — enter the leave on the duty roster when the week comes.</div></div>
+      <div class="spacer"></div><div class="btn-row">${d.can_edit ? html`<button class="btn primary" id="plAdd">${icon('plus')} Plan leave</button>` : ''}<button class="btn" id="plXls">${icon('file-spreadsheet')} Excel</button><button class="btn" data-print>${icon('printer')} Print</button></div></div>
+      <div class="fin-cards st-cards no-print">
+        <div class="fin-card"><span class="muted small">Plans in ${year}</span><b>${n('requested') + n('approved')}</b></div>
+        <div class="fin-card"><span class="muted small">Waiting for approval</span><b class="${n('requested') ? 'fin-warn' : ''}">${n('requested')}</b></div>
+        <div class="fin-card"><span class="muted small">Approved</span><b>${n('approved')}</b></div>
+        <div class="fin-card"><span class="muted small">Rejected</span><b>${n('rejected')}</b></div>
+      </div>
+      <div class="panel"><div class="panel-body no-print"><div class="filters">
+        <div class="grow search"><label>Search</label>${icon('search')}<input type="search" id="plQ" value="${q}" placeholder="Name or designation" autocomplete="off"></div>
+        <div><label>Year</label><select id="plY">${[thisYear - 1, thisYear, thisYear + 1, thisYear + 2].map((y) => html`<option ${y === year ? raw('selected') : ''}>${y}</option>`)}</select></div>
+        <div><label>Roster</label><select id="plR"><option value="">All staff</option>${Object.entries(ROSTERS).map(([k, l]) => html`<option value="${k}" ${k === roster ? raw('selected') : ''}>${l}</option>`)}<option value="other" ${roster === 'other' ? raw('selected') : ''}>Not on a duty roster</option></select></div>
+        <div><label>Show</label><select id="plS"><option value="open" ${st === 'open' ? raw('selected') : ''}>Requested & approved</option><option value="requested" ${st === 'requested' ? raw('selected') : ''}>Waiting for approval</option><option value="approved" ${st === 'approved' ? raw('selected') : ''}>Approved</option><option value="rejected" ${st === 'rejected' ? raw('selected') : ''}>Rejected</option><option value="all" ${st === 'all' ? raw('selected') : ''}>All</option></select></div>
+        <div style="align-self:end"><label class="check"><input type="checkbox" id="plO" ${onlyPlans ? raw('checked') : ''}> Only staff with plans</label></div>
+      </div>
+      <div class="pl-legend small"><span><i class="pl-key approved"></i> Approved</span><span><i class="pl-key requested"></i> Requested</span>${st === 'all' || st === 'rejected' ? html`<span><i class="pl-key rejected"></i> Rejected</span>` : ''}${todayLeft !== null ? html`<span><i class="pl-key today"></i> Today</span>` : ''}</div></div>
+      ${printHeader(`Leave plan ${year}`)}
+      <div class="pl-wrap"><div class="pl-chart">
+        <div class="pl-row pl-head"><div class="pl-name">Staff</div><div class="pl-track">${months.map((mo) => html`<span class="pl-mon" style="left:${mo.left}%">${mo.name}</span>`)}</div></div>
+        ${staff.length ? staff.map((x) => {
+          const mine = shown.filter((p) => p.staff_id === x.id);
+          const head = x.roster !== lastGroup ? html`<div class="pl-group">${(lastGroup = x.roster)}</div>` : '';
+          return html`${head}<div class="pl-row"><div class="pl-name" title="${x.designation}">${x.name}<span class="muted small">${x.designation}</span></div>
+            <div class="pl-track">${months.map((mo) => html`<i class="pl-grid" style="left:${mo.left}%"></i>`)}${todayLeft !== null ? html`<i class="pl-today" style="left:${todayLeft}%"></i>` : ''}
+            ${mine.map((p) => { const a = p.date_from < yStart ? yStart : p.date_from, b = p.date_to > `${year}-12-31` ? `${year}-12-31` : p.date_to;
+              const l = pos(a) / yLen * 100, w = Math.max(0.35, isoDays(a, b) / yLen * 100);
+              return html`<button type="button" class="pl-bar ${p.status}" style="left:${l}%;width:${w}%" data-pid="${p.id}" title="${x.name} — ${p.code} ${fmtDate(p.date_from)} – ${fmtDate(p.date_to)} (${isoDays(p.date_from, p.date_to)} days) · ${PLAN_ST[p.status][0]}${p.note ? ' · ' + p.note : ''}"><span>${w > 2.2 ? p.code : ''}</span></button>`; })}</div></div>`;
+        }) : html`<div class="empty">No staff match.</div>`}
+      </div></div>
+      <div class="panel-head"><h2>${icon('list')} Plans</h2><span class="muted small">${shown.length} shown</span></div>
+      <div class="table-wrap"><table class="pl-list"><thead><tr><th>Staff</th><th>Leave</th><th>From – to</th><th class="num">Days</th><th>Status</th><th>Note</th>${d.can_edit ? html`<th></th>` : ''}</tr></thead><tbody>
+      ${shown.length ? shown.filter((p) => ids.has(p.staff_id)).map((p) => { const x = staffById[p.staff_id]; return html`<tr class="${d.can_edit ? 'clickable' : ''}" data-pid="${p.id}"><td><b>${x.name}</b><div class="muted small">${x.roster}</div></td>
+        <td><b>${p.code}</b> <span class="muted small">${d.types.find((t) => t.code === p.code)?.name || ''}</span></td><td class="nowrap">${fmtDate(p.date_from)} – ${fmtDate(p.date_to)}</td><td class="num">${isoDays(p.date_from, p.date_to)}</td>
+        <td><span class="badge ${PLAN_ST[p.status][1]}">${PLAN_ST[p.status][0]}</span></td><td class="small">${p.note || ''}</td>
+        ${d.can_edit ? html`<td class="nowrap pl-acts">${p.status !== 'approved' ? html`<button class="btn small" data-st="approved" data-id="${p.id}">${icon('check')} Approve</button>` : ''}${p.status !== 'rejected' ? html`<button class="btn small" data-st="rejected" data-id="${p.id}">Reject</button>` : ''}</td>` : ''}</tr>`; })
+        : html`<tr><td colspan="${d.can_edit ? 7 : 6}" class="empty">No leave planned${st === 'open' ? '' : ' with this status'} in ${year}.</td></tr>`}
+      </tbody></table></div></div>`.s;
+    const go = () => { keep(); draw(); };
+    $('#plQ', view).oninput = (e) => { q = e.target.value; keep(); const pos2 = e.target.selectionStart; draw(); const i = $('#plQ', view); i.focus(); i.setSelectionRange(pos2, pos2); };
+    $('#plY', view).onchange = (e) => { const qs = new URLSearchParams(location.hash.split('?')[1] || ''); qs.set('year', e.target.value); location.hash = '#/leaveplan?' + qs; };
+    $('#plR', view).onchange = (e) => { roster = e.target.value; go(); };
+    $('#plS', view).onchange = (e) => { st = e.target.value; go(); };
+    $('#plO', view).onchange = (e) => { onlyPlans = e.target.checked; go(); };
+    $('#plAdd', view)?.addEventListener('click', () => planForm(d, null, { date_from: year === thisYear ? today() : `${year}-01-01`, date_to: year === thisYear ? today() : `${year}-01-01` }));
+    const open = (id) => { const p = d.plans.find((x) => x.id === +id); if (p && d.can_edit) planForm(d, p); };
+    $$('.pl-bar', view).forEach((b) => b.onclick = () => open(b.dataset.pid));
+    $$('table.pl-list tr[data-pid]', view).forEach((tr) => tr.onclick = (e) => { if (!e.target.closest('button')) open(tr.dataset.pid); });
+    $$('[data-st]', view).forEach((b) => b.onclick = (e) => { e.stopPropagation(); busy(b, async () => {
+      await PUT('/leave-plans/' + b.dataset.id, { status: b.dataset.st }); toast(b.dataset.st === 'approved' ? 'Approved' : 'Rejected', 'ok'); route(); }); });
+    $('#plXls', view).onclick = () => downloadExcel(`ihc-leave-plan-${year}.xlsx`, ['Staff', 'Designation', 'Roster', 'Leave', 'From', 'To', 'Days', 'Status', 'Note', 'Added by', 'Approved / rejected by'],
+      shown.map((p) => { const x = staffById[p.staff_id]; return [x.name, x.designation, x.roster, p.code, fmtDate(p.date_from), fmtDate(p.date_to), isoDays(p.date_from, p.date_to), PLAN_ST[p.status][0], p.note || '', p.created_by || '', p.decided_by || '']; }),
+      { title: `Leave plan ${year}`, period: `As of ${fmtDate(today())}`, tint: (r) => (r[7] === 'Requested' ? 'warn' : r[7] === 'Rejected' ? 'bad' : null) });
   };
   draw();
 };
