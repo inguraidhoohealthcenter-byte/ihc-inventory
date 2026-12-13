@@ -2180,10 +2180,12 @@ async function holidaysPanel(box) {
         <select id="holYear" aria-label="Year">${[...new Set([...years, today().slice(0, 4), String(+today().slice(0, 4) + 1)])].sort().map((y) => html`<option ${y === year ? raw('selected') : ''}>${y}</option>`)}</select></div>
       <div class="panel-body">
         <p class="small muted">Maldives government holidays, shown in pink on the duty rosters and in the roster PDF / Excel. Islamic holidays depend on the moon — correct the dates when the government announces them, and add any extra government holidays.</p>
+        <p class="small muted">Annual leave on a public holiday is not deducted for local staff. For <b>foreign staff</b> it is not deducted only on Fridays and the holidays ticked under “Foreign staff”; Saturdays and every other holiday are deducted.</p>
         <form id="holAdd" class="hol-add"><input type="date" name="date" required aria-label="Date"><input name="name" required maxlength="80" placeholder="Holiday name, e.g. Eid-ul Fithr"><button class="btn primary">${icon('plus')} Add</button></form>
-        <div class="table-wrap"><table><thead><tr><th>Date</th><th>Day</th><th>Holiday</th><th></th></tr></thead><tbody>
-        ${list.length ? list.map((h) => html`<tr><td class="nowrap">${fmtDate(h.date)}</td><td>${DOW[dayIndex(h.date)]}</td><td>${h.name}</td><td><button class="btn small" data-hdel="${h.date}" aria-label="Remove ${h.name}">Remove</button></td></tr>`)
-          : html`<tr><td colspan="4" class="empty">No holidays entered for ${year}.</td></tr>`}
+        <div class="table-wrap"><table><thead><tr><th>Date</th><th>Day</th><th>Holiday</th><th>Foreign staff</th><th></th></tr></thead><tbody>
+        ${list.length ? list.map((h) => html`<tr><td class="nowrap">${fmtDate(h.date)}</td><td>${DOW[dayIndex(h.date)]}</td><td>${h.name}</td>
+          <td><label class="check small" title="Ticked: annual leave on this day is not deducted for foreign staff"><input type="checkbox" data-hff="${h.date}" ${h.foreign_free ? raw('checked') : ''}> ${h.foreign_free ? 'Not deducted' : 'Deducted'}</label></td><td><button class="btn small" data-hdel="${h.date}" aria-label="Remove ${h.name}">Remove</button></td></tr>`)
+          : html`<tr><td colspan="5" class="empty">No holidays entered for ${year}.</td></tr>`}
         </tbody></table></div></div>`.s;
     $('#holYear', box).onchange = (e) => { year = e.target.value; draw(); };
     $('#holAdd', box).onsubmit = (e) => { e.preventDefault(); const f = e.target; busy($('button', f), async () => {
@@ -2191,6 +2193,7 @@ async function holidaysPanel(box) {
       await save([...holidays.filter((h) => h.date !== f.date.value), { date: f.date.value, name: f.name.value.trim() }]);
     }); };
     $$('[data-hdel]', box).forEach((b) => b.onclick = () => busy(b, () => save(holidays.filter((h) => h.date !== b.dataset.hdel))));
+    $$('[data-hff]', box).forEach((c) => c.onchange = () => save(holidays.map((h) => (h.date === c.dataset.hff ? { ...h, foreign_free: c.checked, foreign_set: true } : h))));
   };
   draw();
 }
@@ -3449,7 +3452,8 @@ async function leaveDetail(id, date, canEdit) {
         <div style="align-self:end"><button class="btn primary">Record leave</button></div>
       </form><div class="field-hint">${r.other ? 'Every day from the first to the last day is recorded, the same as leave on a duty roster.'
         : `Every day from the first to the last day is put on the ${r.roster} roster, in every week it covers — replacing any shift already entered there.`}
-        Annual leave (AL) on Fridays, Saturdays and public holidays is shown as AL but not deducted from the balance.</div></div>` : ''}
+        ${r.foreign_worker ? 'Foreign staff: annual leave (AL) on Fridays and the holidays ticked for foreign staff in Settings is shown as AL but not deducted; Saturdays and other holidays are deducted.'
+          : 'Annual leave (AL) on Fridays, Saturdays and public holidays is shown as AL but not deducted from the balance.'}</div></div>` : ''}
     ${canEdit ? html`<details class="bal-adjbox" ${adj.length || r.other ? '' : raw('open')}><summary><strong>Adjust balance by hand</strong> <span class="small muted">— for leave taken before it was entered in the rosters</span></summary>
       <form id="af"><p class="small muted">Enter how many days were <b>left</b> on the date below. Leave entered in the rosters <b>after</b> that date is then deducted from these numbers; roster leave on or before it is not counted again. Leave a box empty to count only from the rosters.</p>
         <div class="form-grid">
@@ -3458,9 +3462,9 @@ async function leaveDetail(id, date, canEdit) {
           ${r.types.filter((t) => !t.unpaid).map((t) => { const a = r.balance[t.code].adjusted; return html`<div><label>${t.code} days left <span class="muted small">(of ${t.days})</span></label><input type="number" step="0.5" min="-366" max="366" name="${t.code}" value="${a ? t.days - a.used : ''}" placeholder="from rosters"></div>`; })}
         </div>
         <div style="margin-top:10px;display:flex;gap:8px;align-items:center"><button class="btn primary">Save adjustment</button>${adj.length ? html`<span class="small muted">Last set by ${adj[0].updated_by || '—'} on ${adj[0].updated_at}</span>` : ''}</div></form></details>` : ''}
-    ${r.days.length ? html`<h3 class="bal-h3">${r.other ? (adj.length ? 'Leave recorded after the adjustment' : 'Leave recorded') : adj.length ? 'Leave from the rosters after the adjustment' : 'Leave from the rosters'}</h3><div class="table-wrap"><table><thead><tr><th>Date</th><th>Leave</th><th class="num">Day no.</th><th></th>${canEdit ? html`<th></th>` : ''}</tr></thead><tbody>
-      ${r.days.map((x) => html`<tr class="${x.no_pay ? 'bal-nprow' : ''}"><td>${fmtDate(x.date)} <span class="muted small">${new Date(x.date + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' })}</span></td>
-        <td><strong>${x.code}</strong> <span class="muted small">${r.types.find((t) => t.code === x.code).name}</span></td><td class="num">${x.not_counted ? '—' : x.count}</td><td>${x.no_pay ? html`<span class="badge bad">No pay</span>` : x.not_counted ? html`<span class="badge">Not deducted · ${x.not_counted}</span>` : ''}</td>${canEdit ? html`<td><button class="btn small" data-deldate="${x.date}" aria-label="Remove leave on ${fmtDate(x.date)}">Remove</button></td>` : ''}</tr>`)}
+    ${r.days.length ? html`<h3 class="bal-h3">${r.other ? (adj.length ? 'Leave recorded after the adjustment' : 'Leave recorded') : adj.length ? 'Leave from the rosters after the adjustment' : 'Leave from the rosters'}</h3><div class="table-wrap"><table class="bal-days"><thead><tr><th>Date</th><th>Leave</th><th class="num">Day no.</th><th></th>${canEdit ? html`<th></th>` : ''}</tr></thead><tbody>
+      ${r.days.map((x) => html`<tr class="${x.no_pay ? 'bal-nprow' : ''}"><td class="bd-date"><span class="nowrap">${fmtDate(x.date)}</span> <span class="muted small">${new Date(x.date + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' })}</span></td>
+        <td class="bd-code"><strong>${x.code}</strong> <span class="muted small">${r.types.find((t) => t.code === x.code).name}</span></td><td class="num bd-no">${x.not_counted ? '—' : x.count}</td><td class="bd-note">${x.no_pay ? html`<span class="badge bad">No pay</span>` : x.not_counted ? html`<span class="badge">Not deducted · ${x.not_counted}</span>` : ''}</td>${canEdit ? html`<td class="bd-del"><button class="btn small" data-deldate="${x.date}" aria-label="Remove leave on ${fmtDate(x.date)}">Remove</button></td>` : ''}</tr>`)}
       </tbody></table></div>` : html`<div class="empty">No leave ${r.other ? 'recorded' : 'in the rosters'} ${adj.length ? 'after the adjustment' : 'in this leave year'}.</div>`}`,
   { wide: true, foot: canEdit && r.other && can('staff_edit') ? html`<a class="btn" href="#/staff" data-a="edit" style="margin-right:auto">Edit on the Staff page</a><button class="btn primary" data-a="close">Close</button>` : '' });
   if (canEdit) {

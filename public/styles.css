@@ -1033,3 +1033,22 @@ a.list-row:hover { background: var(--hover); text-decoration: none; }
 tr.eq-cat td { background: var(--bg-soft, rgba(15,118,110,.06)); font-weight: 700; color: var(--brand-dark, #0f766e); padding-top: 10px; padding-bottom: 8px; }
 table.cardify tr.eq-cat { border: 0; box-shadow: none; background: transparent; padding: 0; margin: 16px 14px 0; }
 table.cardify tr.eq-cat td { border: 0; background: transparent; padding: 0; margin: 0; font-size: .95rem; }
+/* Modals never grow wider than the screen */
+.modal { min-width: 0; max-width: 100%; }
+.modal-body { min-width: 0; overflow-x: hidden; }
+.modal .badge { white-space: normal; }
+/* Leave days in the leave details: two compact lines per day on phones */
+@media (max-width: 640px) {
+  table.bal-days thead { display: none; }
+  table.bal-days, table.bal-days tbody { display: block; }
+  table.bal-days tr { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 2px 12px; padding: 10px 2px; border-bottom: 1px solid var(--line); }
+  table.bal-days td { display: block; padding: 0; border: 0; }
+  table.bal-days td.bd-date { grid-column: 1; grid-row: 1; font-weight: 600; }
+  table.bal-days td.bd-code { grid-column: 1; grid-row: 2; }
+  table.bal-days td.bd-no { grid-column: 2; grid-row: 1 / span 2; font-size: 1.05rem; font-weight: 700; }
+  table.bal-days td.bd-note { grid-column: 1 / -1; grid-row: 3; }
+  table.bal-days td.bd-note:empty { display: none; }
+  table.bal-days td.bd-del { grid-column: 3; grid-row: 1 / span 2; }
+  table.bal-days tr.bal-nprow { background: var(--bad-soft); border-radius: 10px; padding-left: 8px; padding-right: 8px; }
+  table.bal-days tr.bal-nprow td { background: transparent; }
+}
