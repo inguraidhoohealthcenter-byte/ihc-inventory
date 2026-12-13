@@ -78,12 +78,19 @@ const canRoster = (sec) => can('roster_view_' + sec) || can('roster_edit_' + sec
 const firstRoster = () => ['hca', 'nurses', 'doctors'].find(canRoster);
 const canAnyRoster = () => !!firstRoster();
 // The access choices on the staff account form
+// Pages in the menu whose access is not listed in PERM_GROUPS yet: shown on the access screen anyway (safety net for new modules)
+function uncoveredPages() {
+  const listed = new Set(PERM_GROUPS.flatMap((g) => [...(g.perms || []).map(([k]) => k), ...(g.rows || []).flatMap(([k]) => [k + '_view', k + '_edit'])]));
+  const extra = NAV.flatMap((g) => g.items).filter(([, , , perm]) => perm && !perm.startsWith('roster:') && !listed.has(perm));
+  return extra.length ? [{ name: 'Other pages', perms: extra.map(([, , label, perm]) => [perm, label]) }] : [];
+}
 const PERM_GROUPS = [
   { name: 'Inventory', perms: [['stock_view', 'View stock, transactions & suppliers'], ['stock_issue', 'Issue & return stock'], ['stock_manage', 'Add & edit items, receive stock, stock counts, disposal, suppliers']] },
   { name: 'Equipment', perms: [['equipment_view', 'View equipment register'], ['equipment_log', 'Log service / repair'], ['equipment_manage', 'Register & edit equipment']] },
   { name: 'Duty roster', roster: true },
   { name: 'Leave balance', perms: [['leave_view', 'View leave balances'], ['leave_edit', 'Adjust balances, joining dates & leave days per year']] },
   { name: 'Reports & settings', perms: [['reports', 'Reports'], ['settings', 'Settings, departments / units & item categories']] },
+  { name: 'Leave plan', perms: [['leaveplan_view', 'View leave plan'], ['leaveplan_edit', 'Plan leave (add, change, delete)'], ['leaveplan_approve', 'Approve / reject plans']] },
   { name: 'Staff', perms: [['staff_view', 'View staff list'], ['staff_edit', 'Add & edit staff (permanent / contract / temporary, local / foreign, roster)']] },
   { name: 'Work anniversaries', perms: [['anniv_view', 'View anniversaries & make cards'], ['anniv_edit', 'Upload & change staff photos']] },
   { name: 'Finance', wide: true, perms: [['pv', 'Payment vouchers (fill in, download, save, GL codes)'], ['fin_report', 'Finance report (all funds)']],
@@ -91,7 +98,7 @@ const PERM_GROUPS = [
 ];
 const PERM_SHORT = { stock_view: 'Stock', stock_issue: 'Issue', stock_manage: 'Manage stock', equipment_view: 'Equipment', equipment_log: 'Log equipment', equipment_manage: 'Manage equipment',
   leave_view: 'Leave', leave_edit: 'Edit leave', reports: 'Reports', settings: 'Settings', pv: 'Vouchers',
-  anniv_view: 'Anniversaries', anniv_edit: 'Staff photos', staff_view: 'Staff', staff_edit: 'Edit staff', petty_view: 'Petty cash', petty_edit: 'Edit petty cash', budget_view: 'Budget', budget_edit: 'Edit budget',
+  anniv_view: 'Anniversaries', anniv_edit: 'Staff photos', staff_view: 'Staff', staff_edit: 'Edit staff', leaveplan_view: 'Leave plan', leaveplan_edit: 'Plan leave', leaveplan_approve: 'Approve plans', petty_view: 'Petty cash', petty_edit: 'Edit petty cash', budget_view: 'Budget', budget_edit: 'Edit budget',
   stafffund_view: 'Staff fund', stafffund_edit: 'Edit staff fund', fin_report: 'Finance report' };
 
 async function api(method, path, body) {
@@ -438,7 +445,7 @@ const NAV = [
     ['roster/nurses', 'calendar-days', 'Nurses', 'roster:nurses'],
     ['roster/doctors', 'calendar-days', 'CSO', 'roster:doctors'],
     ['leave', 'plane', 'Leave balance', 'leave_view'],
-    ['leaveplan', 'calendar-range', 'Leave plan', 'leave_view'],
+    ['leaveplan', 'calendar-range', 'Leave plan', 'leaveplan_view'],
     ['anniversaries', 'party-popper', 'Work anniversaries', 'anniv_view'],
   ] },
   { group: 'Reports', items: [['reports', 'chart-column', 'Reports & analytics', 'reports']] },
@@ -2211,6 +2218,7 @@ function accessSummary(u, sections) {
   for (const k of ['leave_edit', 'leave_view']) if (p.has(k)) { parts.push(PERM_SHORT[k]); break; }
   for (const k of ['reports', 'settings']) if (p.has(k)) parts.push(PERM_SHORT[k]);
   for (const k of ['staff_edit', 'staff_view']) if (p.has(k)) { parts.push(PERM_SHORT[k]); break; }
+  if (p.has('leaveplan_view')) parts.push('Leave plan' + (p.has('leaveplan_approve') ? ' (approve)' : p.has('leaveplan_edit') ? ' (plan)' : ''));
   for (const k of ['anniv_edit', 'anniv_view']) if (p.has(k)) { parts.push(PERM_SHORT[k]); break; }
   const fin = [p.has('pv') && 'Vouchers', ...['petty', 'budget', 'stafffund'].filter((k) => p.has(k + '_view')).map((k) => PERM_SHORT[k + '_view'] + (p.has(k + '_edit') ? ' (edit)' : '')), p.has('fin_report') && 'Report'].filter(Boolean);
   if (fin.length) parts.push('Finance: ' + fin.join(', '));
@@ -2219,7 +2227,7 @@ function accessSummary(u, sections) {
 
 // Access suggested for a designation: the roster it belongs to, plus everyday stock and equipment use
 function suggestedPerms(sections) {
-  return ['stock_view', 'stock_issue', 'equipment_view', 'equipment_log', 'leave_view', 'anniv_view', 'staff_view', ...sections.map((s) => 'roster_view_' + s)];
+  return ['stock_view', 'stock_issue', 'equipment_view', 'equipment_log', 'leave_view', 'leaveplan_view', 'anniv_view', 'staff_view', ...sections.map((s) => 'roster_view_' + s)];
 }
 
 function userForm(u, ctx) {
@@ -2242,7 +2250,7 @@ function userForm(u, ctx) {
         <button type="button" class="btn small" data-q="all">Select all</button><button type="button" class="btn small" data-q="view">View only</button><button type="button" class="btn small" data-q="none">Clear</button></div>
       <label class="check access-admin"><input type="checkbox" name="is_admin" ${u.is_admin ? raw('checked') : ''}> <span><strong>Administrator</strong> — full access to everything, including staff accounts and deleting items</span></label>
       <div class="access-grid" id="permGrid">
-        ${PERM_GROUPS.map((g) => html`<fieldset class="${g.wide ? 'access-wide' : ''}"><legend>${g.name}</legend>
+        ${[...PERM_GROUPS, ...uncoveredPages()].map((g) => html`<fieldset class="${g.wide ? 'access-wide' : ''}"><legend>${g.name}</legend>
           ${g.roster ? html`<table class="access-roster"><thead><tr><th></th><th>View</th><th>Edit</th></tr></thead><tbody>
             ${Object.entries(sections).map(([k, n]) => html`<tr><td>${n}</td><td><input type="checkbox" data-perm="roster_view_${k}" aria-label="View ${n} roster" ${ck('roster_view_' + k)}></td><td><input type="checkbox" data-perm="roster_edit_${k}" aria-label="Edit ${n} roster" ${ck('roster_edit_' + k)}></td></tr>`)}
           </tbody></table>`
@@ -2263,7 +2271,7 @@ function userForm(u, ctx) {
   adminBox.onchange = syncAdmin; syncAdmin();
   // Editing or managing something needs viewing it; un-ticking "view" also un-ticks what depends on it
   const NEEDS = { stock_issue: 'stock_view', stock_manage: 'stock_view', equipment_log: 'equipment_view', equipment_manage: 'equipment_view', leave_edit: 'leave_view',
-    anniv_edit: 'anniv_view', staff_edit: 'staff_view', petty_edit: 'petty_view', budget_edit: 'budget_view', stafffund_edit: 'stafffund_view',
+    anniv_edit: 'anniv_view', staff_edit: 'staff_view', leaveplan_edit: 'leaveplan_view', leaveplan_approve: 'leaveplan_view', petty_edit: 'petty_view', budget_edit: 'budget_view', stafffund_edit: 'stafffund_view',
     ...Object.fromEntries(Object.keys(sections).map((k) => ['roster_edit_' + k, 'roster_view_' + k])) };
   boxes.forEach((b) => b.addEventListener('change', () => {
     const k = b.dataset.perm;
@@ -3643,12 +3651,13 @@ function planForm(d, plan, preset = {}) {
     <div class="full"><label>Staff *</label><select name="staff_id" required ${isNew ? '' : raw('disabled')}><option value="">— Choose —</option>
       ${Object.entries(groups).map(([g, list]) => html`<optgroup label="${g}">${list.map((x) => html`<option value="${x.id}" ${x.id === p.staff_id ? raw('selected') : ''}>${x.name} — ${x.designation}</option>`)}</optgroup>`)}</select></div>
     <div><label>Leave type *</label><select name="code">${d.types.map((t) => html`<option value="${t.code}" ${t.code === p.code ? raw('selected') : ''}>${t.code} — ${t.name}</option>`)}</select></div>
-    <div><label>Status</label><select name="status">${Object.entries(PLAN_ST).map(([k, [l]]) => html`<option value="${k}" ${k === p.status ? raw('selected') : ''}>${l}</option>`)}</select></div>
+    <div><label>Status</label>${d.can_approve ? html`<select name="status">${Object.entries(PLAN_ST).map(([k, [l]]) => html`<option value="${k}" ${k === p.status ? raw('selected') : ''}>${l}</option>`)}</select>`
+      : html`<input type="hidden" name="status" value="${p.status}"><div class="seg-pick"><span class="badge ${PLAN_ST[p.status][1]}">${PLAN_ST[p.status][0]}</span></div>${!isNew && p.status !== 'requested' ? html`<div class="field-hint">Changing the dates or leave sends it back for approval.</div>` : ''}`}</div>
     <div><label>From *</label><input type="date" name="date_from" required value="${p.date_from}"></div>
     <div><label>To *</label><input type="date" name="date_to" required value="${p.date_to}"><div class="field-hint" id="plDays"></div></div>
     <div class="full"><label>Note</label><input name="note" maxlength="300" value="${p.note || ''}" placeholder="e.g. travelling home, exam leave"></div>
     ${isNew ? '' : html`<div class="full small muted">Added by ${p.created_by || '—'} on ${fmtDate(String(p.created_at).slice(0, 10))}${p.decided_at ? ` · ${PLAN_ST[p.status][0].toLowerCase()} by ${p.decided_by || '—'} on ${fmtDate(String(p.decided_at).slice(0, 10))}` : ''}</div>`}
-  </form>`, { foot: html`${isNew ? '' : html`<button class="btn danger" data-a="del" style="margin-right:auto">Delete</button>`}<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">${isNew ? 'Add plan' : 'Save'}</button>` });
+  </form>`, { foot: html`${isNew || (p.status === 'approved' && !d.can_approve) ? '' : html`<button class="btn danger" data-a="del" style="margin-right:auto">Delete</button>`}<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">${isNew ? 'Add plan' : 'Save'}</button>` });
   const f = $('form', m.el);
   const days = () => { const a = f.date_from.value, b = f.date_to.value; $('#plDays', m.el).textContent = a && b && b >= a ? `${isoDays(a, b)} calendar day${isoDays(a, b) === 1 ? '' : 's'}` : ''; };
   f.date_from.addEventListener('change', () => { if (!f.date_to.value || f.date_to.value < f.date_from.value) f.date_to.value = f.date_from.value; days(); });
@@ -3719,12 +3728,12 @@ PAGES.leaveplan = async (view, { query }) => {
         }) : html`<div class="empty">No staff match.</div>`}
       </div></div>
       <div class="panel-head"><h2>${icon('list')} Plans</h2><span class="muted small">${shown.length} shown</span></div>
-      <div class="table-wrap"><table class="pl-list"><thead><tr><th>Staff</th><th>Leave</th><th>From – to</th><th class="num">Days</th><th>Status</th><th>Note</th>${d.can_edit ? html`<th></th>` : ''}</tr></thead><tbody>
+      <div class="table-wrap"><table class="pl-list"><thead><tr><th>Staff</th><th>Leave</th><th>From – to</th><th class="num">Days</th><th>Status</th><th>Note</th>${d.can_edit || d.can_approve ? html`<th></th>` : ''}</tr></thead><tbody>
       ${shown.length ? shown.filter((p) => ids.has(p.staff_id)).map((p) => { const x = staffById[p.staff_id]; return html`<tr class="${d.can_edit ? 'clickable' : ''}" data-pid="${p.id}"><td><b>${x.name}</b><div class="muted small">${x.roster}</div></td>
         <td><b>${p.code}</b> <span class="muted small">${d.types.find((t) => t.code === p.code)?.name || ''}</span></td><td class="nowrap">${fmtDate(p.date_from)} – ${fmtDate(p.date_to)}</td><td class="num">${isoDays(p.date_from, p.date_to)}</td>
         <td><span class="badge ${PLAN_ST[p.status][1]}">${PLAN_ST[p.status][0]}</span></td><td class="small">${p.note || ''}</td>
-        ${d.can_edit ? html`<td class="nowrap pl-acts">${p.status !== 'approved' ? html`<button class="btn small" data-st="approved" data-id="${p.id}">${icon('check')} Approve</button>` : ''}${p.status !== 'rejected' ? html`<button class="btn small" data-st="rejected" data-id="${p.id}">Reject</button>` : ''}</td>` : ''}</tr>`; })
-        : html`<tr><td colspan="${d.can_edit ? 7 : 6}" class="empty">No leave planned${st === 'open' ? '' : ' with this status'} in ${year}.</td></tr>`}
+        ${d.can_edit || d.can_approve ? html`<td class="nowrap pl-acts">${!d.can_approve ? '' : p.status !== 'approved' ? html`<button class="btn small" data-st="approved" data-id="${p.id}">${icon('check')} Approve</button>` : ''}${d.can_approve && p.status !== 'rejected' ? html`<button class="btn small" data-st="rejected" data-id="${p.id}">Reject</button>` : ''}</td>` : ''}</tr>`; })
+        : html`<tr><td colspan="${d.can_edit || d.can_approve ? 7 : 6}" class="empty">No leave planned${st === 'open' ? '' : ' with this status'} in ${year}.</td></tr>`}
       </tbody></table></div></div>`.s;
     const go = () => { keep(); draw(); };
     $('#plQ', view).oninput = (e) => { q = e.target.value; keep(); const pos2 = e.target.selectionStart; draw(); const i = $('#plQ', view); i.focus(); i.setSelectionRange(pos2, pos2); };
