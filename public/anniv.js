@@ -185,7 +185,8 @@ export const greetingsFor = (years) => (years === 1 ? WORDS[1] : years === 5 ? W
 // A chosen photo, cropped square and made small (400 × 400 JPEG)
 export async function photoFromFile(file) {
   if (!file || !/^image\//.test(file.type)) throw new Error('Please choose a photo');
-  const url = URL.createObjectURL(file);
+  // read it as a data: address (the site's security rules do not allow blob: pictures)
+  const url = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error('This photo could not be read.')); r.readAsDataURL(file); });
   try {
     const img = await loadImg(url);
     if (!img) throw new Error('This photo could not be opened. Please try a JPEG or PNG photo.');
@@ -197,5 +198,5 @@ export async function photoFromFile(file) {
     const sy = img.height > img.width ? Math.min((img.height - s) * 0.25, img.height - s) : (img.height - s) / 2;
     g.drawImage(img, (img.width - s) / 2, sy, s, s, 0, 0, out, out);
     return cv.toDataURL('image/jpeg', 0.85);
-  } finally { URL.revokeObjectURL(url); }
+  } finally { /* nothing to free for a data: address */ }
 }
