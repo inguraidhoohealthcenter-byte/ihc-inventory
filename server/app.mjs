@@ -2048,6 +2048,27 @@ route('POST', '/leave-staff/:id/leave-remove', async ({ user, params, body }) =>
   const r = await q(`delete from roster_entries where row_key = $1 and duty_date = any($2::date[]) and upper(value) ~ '^(AL|SL|FRL|ML|PL|SPL|NPL)' returning duty_date`, ['s' + s.id, dates]);
   return { removed: r.length };
 });
+// ----- Full backup: every table of the app as one JSON file (administrators only) -----
+// Left out: login sessions, and password hashes / lock-out counters of staff accounts.
+const BACKUP_SKIP_TABLES = new Set(['sessions']);
+const BACKUP_SKIP_COLS = { users: ['password_hash', 'failed_logins', 'locked_until'] };
+route('GET', '/backup', async ({ user }) => {
+  if (!user) fail(401, 'Please sign in');
+  if (user.role !== 'admin') fail(403, 'Only an administrator can download a full backup');
+  const names = (await q(`select tablename from pg_tables where schemaname = 'public' order by tablename`)).map((r) => r.tablename).filter((t) => !BACKUP_SKIP_TABLES.has(t));
+  const tables = {};
+  for (const t of names) {
+    if (!/^[a-z0-9_]+$/.test(t)) continue;
+    const rows = (await q1(`select coalesce(json_agg(x), '[]'::json) as rows from (select * from "${t}") x`)).rows;
+    const skip = BACKUP_SKIP_COLS[t] || [];
+    tables[t] = { count: rows.length, rows: skip.length ? rows.map((r) => { const o = { ...r }; for (const c of skip) delete o[c]; return o; }) : rows };
+  }
+  const at = new Date().toISOString();
+  await q(`insert into settings(key, value) values ('backup_last', $1) on conflict (key) do update set value = excluded.value`, [JSON.stringify({ at, by: user.full_name || user.username })]);
+  return { app: 'IHC Inventory', centre: (await getSettings()).center_name || '', format: 1, created_at: at, created_by: user.full_name || user.username,
+    note: 'Full copy of the IHC Inventory database. Staff account passwords are not included; after a restore, set new passwords.', tables };
+});
+
 // ----- Leave plan: planned leave per staff member (Requested -> Approved / Rejected). Table from supabase/leave-plans.sql -----
 async function needPlans() {
   if (!(await q1(`select to_regclass('public.leave_plans') as t`)).t) fail(503, 'The leave plan is not set up yet. Run supabase/leave-plans.sql in Supabase first.');
