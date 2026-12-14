@@ -711,6 +711,15 @@ async function leaveModal(date) {
 }
 
 // Important notifications, most urgent first. d = /dashboard data, lv = /roster-leave data (optional)
+// "Last backup ..." line for Settings → Data management
+function lastBackup(st) { try { return JSON.parse(st?.backup_last || 'null'); } catch { return null; } }
+function backupLine(st) {
+  const b = lastBackup(st);
+  if (!b) return html`<div id="bkLine" class="rule-warn" style="margin-bottom:12px">No backup has been downloaded yet.</div>`;
+  const days = Math.floor((Date.now() - Date.parse(b.at)) / 86400000);
+  const when = new Date(b.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Indian/Maldives' });
+  return html`<div id="bkLine" class="${days >= 7 ? 'rule-warn' : 'small muted'}" style="margin-bottom:12px">Last backup: <b>${when}</b> by ${b.by}${days >= 7 ? ` — ${days} days ago, please make a new one.` : days ? ` (${days} day${days === 1 ? '' : 's'} ago)` : ' (today)'}</div>`;
+}
 function buildNotes(d, lv) {
   const t = d.totals, notes = [];
   const seeStock = can('stock_view'), seeEquip = can('equipment_view');
@@ -721,6 +730,8 @@ function buildNotes(d, lv) {
   if (seeStock && t.expiring_batches) note('warn', 'hourglass', `${t.expiring_batches} batch${t.expiring_batches === 1 ? '' : 'es'} expiring in the next ${d.warn_days} days`, '#/reports?tab=expiry');
   if (seeEquip && d.assets.needs_attention) note('warn', 'wrench', `${d.assets.needs_attention} equipment under repair or out of order`, '#/assets?status=under_repair');
   if (seeEquip && d.assets.service_due) note('warn', 'wrench', `${d.assets.service_due} equipment due for service in 30 days`, '#/assets?service_due=1');
+  if (can('admin')) { const b = lastBackup(S.settings); const days = b ? Math.floor((Date.now() - Date.parse(b.at)) / 86400000) : null;
+    if (days === null || days >= 7) note('warn', 'hard-drive-download', days === null ? 'No full backup has been downloaded yet' : `Last full backup was ${days} days ago`, '#/settings?tab=data'); }
   if (d.contracts?.ended) note('warn', 'file-clock', `${d.contracts.ended} staff contract${d.contracts.ended === 1 ? ' has' : 's have'} ended`, '#/staff?emp=contract');
   if (d.contracts?.ending) note('warn', 'file-clock', `${d.contracts.ending} staff contract${d.contracts.ending === 1 ? '' : 's'} ending in the next 30 days`, '#/staff?emp=contract');
   if (lv && lv.total) note('info', 'plane', `${lv.total} staff on leave or off today — ${Object.entries(lv.counts).map(([c, n]) => `${c} ${n}`).join(' · ')}`, null, 'leaveNote');
@@ -2102,6 +2113,12 @@ PAGES.settings = async (view, { query }) => {
             </tbody></table></div></div>` : html`<div class="panel"><div class="empty">Only administrators can manage staff accounts.</div></div>`}
         </section>
         <section class="set-sec" data-s="data">
+          ${can('admin') ? html`<div class="panel" id="bkPanel"><div class="panel-head"><h2>${icon('hard-drive-download')} Full backup</h2></div><div class="panel-body">
+            <p class="small muted" style="margin-top:0">Downloads <b>everything</b> in the app as one file: stock, batches and transactions, equipment, staff, rosters, leave and leave plans, payment vouchers, petty cash, budget, staff fund, settings and staff accounts (without passwords). Keep it somewhere safe outside the app — the centre's computer, a USB drive or Google Drive. Make one at least once a week.</p>
+            ${backupLine(st)}
+            <div class="btn-row"><button class="btn primary" id="bkGo">${icon('download')} Download full backup</button></div>
+            <p class="small muted" style="margin-bottom:0">The file (.json) is for restoring the data if something goes wrong; it is not meant to be opened in Excel. For reading, use the Excel downloads below.</p>
+          </div></div>` : ''}
           <div class="panel"><div class="panel-head"><h2>${icon('database')} Data management</h2></div><div class="panel-body">
             <p class="small muted" style="margin-top:0">All records are kept in the health centre's secure database. Download Excel copies from these pages:</p>
             <div class="list" style="border:1px solid var(--line);border-radius:12px;overflow:hidden">
@@ -2140,6 +2157,15 @@ PAGES.settings = async (view, { query }) => {
   $$('[data-theme-pick]', view).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); S.themeIcon?.(); $$('[data-theme-pick]', view).forEach((x) => x.classList.toggle('active', x === b)); toast('Appearance updated', 'ok'); });
   const saveSettings = (e) => { e.preventDefault(); busy($('button', e.target), async () => { await PUT('/settings', formData(e.target)); await loadMeta(true); toast('Settings saved', 'ok'); dashCache = null; renderShell(); route(); }); };
   $('#sf').onsubmit = saveSettings;
+  $('#bkGo')?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
+    const d = await GET('/backup');
+    const rows = Object.values(d.tables).reduce((a, t) => a + t.count, 0);
+    saveBlob(new Blob([JSON.stringify(d)], { type: 'application/json' }), `ihc-backup-${today()}.json`);
+    S.settings.backup_last = JSON.stringify({ at: d.created_at, by: d.created_by });
+    const line = $('#bkLine'); if (line) line.outerHTML = backupLine(S.settings).s;
+    toast(`Backup downloaded: ${Object.keys(d.tables).length} tables, ${rows.toLocaleString()} records`, 'ok');
+    refreshAlertCount?.();
+  }));
   $('#offPrep').onclick = (e) => busy(e.currentTarget, async () => { const n = await prepareOffline(true); toast(n ? `${n} screens saved for offline use` : 'Could not save — check the internet connection', n ? 'ok' : 'error'); });
   $('#offClear').onclick = async () => { if (await confirmBox('Remove saved data', 'Remove the offline copies of screens from this device? Your records in the system are not affected.', 'Remove')) { await clearOfflineData(); toast('Saved offline data removed from this device', 'ok'); } };
   $('#nf').onsubmit = saveSettings;
