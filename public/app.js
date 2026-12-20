@@ -2365,7 +2365,7 @@ function rosterRows(d) {
   const rows = [];
   const extrasAfter = (des) => d.config.extras.filter((x) => (x.after || '') === des);
   for (const g of groups) {
-    g.people.forEach((p, i) => rows.push({ kind: 'staff', key: 's' + p.id, name: p.name, designation: g.designation, groupStart: i === 0, groupSize: g.people.length, inactive: !p.active }));
+    g.people.forEach((p, i) => rows.push({ kind: 'staff', key: 's' + p.id, name: p.name, designation: g.designation, groupStart: i === 0, groupSize: g.people.length, inactive: !p.active, joined: p.joined_date || '' }));
     extrasAfter(g.designation).forEach((x) => rows.push({ kind: 'extra', key: x.key, label: x.label, after: x.after || '' }));
   }
   const placed = new Set(groups.map((g) => g.designation));
@@ -2399,6 +2399,7 @@ function rosterCellsView(d, r) {
         i += n; continue;
       }
     }
+    if (preJoin(d, r, d.days[i])) { out.push(html`<td class="r-nj" title="${joinedTitle(r)}"></td>`); i++; continue; }
     out.push(html`<td class="${rosterClass(v)} ${dayIndex(d.days[i]) === 5 ? 'r-fri' : ''}" data-rk="${r.key}" data-rd="${d.days[i]}">${v}</td>`);
     i++;
   }
@@ -2466,6 +2467,9 @@ function countRowModal(section, d, idx) {
 
 // Public holiday on this day (from Settings → Public holidays), or null
 const holidayOf = (d, day) => (d.holidays || []).find((h) => h.date === day) || null;
+// A staff box before the person's joined date: shown greyed out and cannot be filled (unless something is already in it).
+const preJoin = (d, r, day) => r.kind === 'staff' && r.joined && day < r.joined && !(d.cells[r.key]?.[day]);
+const joinedTitle = (r) => `Joined on ${fmtDate(r.joined)}`;
 
 function rosterSheet(d, edit) {
   const rows = rosterRows(d);
@@ -2487,7 +2491,7 @@ function rosterSheet(d, edit) {
                  <td class="r-name">${r.name}${r.inactive ? html` <span class="small muted">(left)</span>` : ''}${edit ? html`<button class="r-fill no-print" data-fill="${r.key}" title="Fill the whole week">⋯</button>` : ''}</td>`
           : r.labelSpan ? html`<td colspan="2" rowspan="${r.labelSpan}" class="r-xlabel">${r.label}${edit ? html`<button class="r-fill no-print" data-fill="${r.key}" title="Fill the whole week">⋯</button>` : ''}</td>` : ''}
         ${edit
-          ? d.days.map((day) => { const v = d.cells[r.key]?.[day] || ''; return html`<td class="r-in ${rosterClass(v)} ${dayIndex(day) === 5 ? 'r-fri' : ''}" data-rk="${r.key}" data-rd="${day}">${r.kind === 'staff' || r.kind === 'extra'
+          ? d.days.map((day) => { const v = d.cells[r.key]?.[day] || ''; if (preJoin(d, r, day)) return html`<td class="r-in r-nj" title="${joinedTitle(r)}"><button type="button" class="r-cell" data-k="${r.key}" data-d="${day}" disabled aria-label="${r.name} ${day}: before joining">\u00a0</button></td>`; return html`<td class="r-in ${rosterClass(v)} ${dayIndex(day) === 5 ? 'r-fri' : ''}" data-rk="${r.key}" data-rd="${day}">${r.kind === 'staff' || r.kind === 'extra'
             ? html`<button type="button" class="r-cell" data-k="${r.key}" data-d="${day}" data-des="${r.designation || ''}" ${r.kind === 'extra' ? raw(`data-pick="${r.oncall ? 'oncall' : 'release'}" data-after="${esc(r.after)}"`) : ''} aria-label="${r.name || r.label || 'On call'} ${day}: ${v || 'empty'}">${v || '\u00a0'}</button>`
             : html`<input data-k="${r.key}" data-d="${day}" value="${v}" list="rcodes" maxlength="40" autocomplete="off" aria-label="${r.label || 'Row'} ${day}">`}</td>`; })
           : rosterCellsView(d, r)}
@@ -3024,6 +3028,22 @@ function ruleFillGroup(d, g, ps, rule, fills, gaps, weekNo) {
 
 // Auto-fill: groups with rules (Attendants, CSO admin staff) follow them; other groups follow last week.
 // Then break release and 00:00 – 08:00 on-call rows are filled from the shifts.
+// Auto-fill that leaves out days before someone joined: those days count as "away" so others cover them,
+// and nobody who joins after this week is used.
+function autoFillJoined(d) {
+  const end = d.days[6];
+  const staff = d.staff.filter((s) => !(s.joined_date > end));
+  const cells = { ...d.cells };
+  const pre = new Set();
+  for (const s of staff) {
+    if (!s.joined_date) continue;
+    for (const day of d.days) if (day < s.joined_date && !d.cells['s' + s.id]?.[day]) { cells['s' + s.id] = { ...(cells['s' + s.id] || {}), [day]: 'NPL' }; pre.add(`s${s.id}|${day}`); }
+  }
+  if (!pre.size && staff.length === d.staff.length) return autoFillWeek(d);
+  const r = autoFillWeek({ ...d, staff, cells });
+  const preText = [...pre].map((x) => { const [k, day] = x.split('|'); const p = staff.find((s) => 's' + s.id === k); return `${fmtDate(day)} — ${p.name} is on leave`; });
+  return { ...r, fills: r.fills.filter((f) => !pre.has(`${f.row_key}|${f.date}`)), gaps: r.gaps.filter((g) => !preText.some((t) => g.includes(t))) };
+}
 function autoFillWeek(d) {
   const days = d.days, pdays = d.prev_days || [];
   const fills = [], gaps = [], notes = [];
@@ -3179,7 +3199,7 @@ PAGES.roster = async (view, { id, query }) => {
   const cells = $$('[data-k]', view); // 7 per row, in row order
   // Extra rows pick a person. On-call rows: the drivers (or everyone, if the roster has no drivers).
   // Break release rows: the group the row sits under (or everyone), then the shift, e.g. "Zidna - N".
-  const pool = d.staff.filter((x) => x.active);
+  const pool = d.staff.filter((x) => x.active && !(x.joined_date > d.days[6]));
   const drivers = pool.filter((x) => /driver/i.test(x.designation));
   // On-call rows offer the group they sit under (e.g. Drivers, Medical Officers); otherwise the drivers, or everyone.
   const onCallNames = (after) => { const g = pool.filter((x) => x.designation === after); return namesOf(g.length ? g : drivers.length ? drivers : pool); };
@@ -3280,7 +3300,7 @@ PAGES.roster = async (view, { id, query }) => {
         await PUT(`/roster/${section}/config`, { title: d.config.title, note: d.config.note, legend: d.config.legend, extras, signatures: d.config.signatures });
         Object.assign(d, await GET(`/roster/${section}?week=${d.week_start}`));
       }
-      const { fills, gaps, notes } = autoFillWeek(d);
+      const { fills, gaps, notes } = autoFillJoined(d);
       if (!fills.length) { modal('Auto-fill', html`<p>Nothing to fill.</p>${notes.map((n) => html`<p class="small muted">${n}</p>`)}`); return; }
       const r = await PUT(`/roster/${section}/bulk`, { cells: fills, only_empty: true });
       lastAutoFill = { section, week: d.week_start, cells: fills.map((c) => ({ ...c, before: c.replace ? d.cells[c.row_key]?.[c.date] || '' : '' })) };
@@ -3431,7 +3451,7 @@ PAGES.leave = async (view, { query }) => {
   const cell2 = (b) => html`<td class="num bal-cell ${b.no_pay ? 'bal-np' : b.left === 0 ? 'bal-zero' : ''}"><strong>${b.left}</strong><span class="muted small"> / ${b.entitled}</span>
     <div class="small ${b.no_pay ? '' : 'muted'}">${b.used} used${b.no_pay ? html` · <b>${b.no_pay} no pay</b>` : ''}</div>${b.adjusted ? html`<div class="bal-adj" title="Set by hand on ${fmtDate(b.adjusted.as_of)}">adjusted</div>` : ''}</td>`;
   view.innerHTML = html`
-    <div class="page-head"><div><h1>Leave balance</h1><div class="muted small">Everyone on the Staff page (except temporary staff) is listed here automatically. Leave entered in the duty rosters is deducted automatically; for staff not on a roster, click their name to record leave by dates. Each leave year starts on the joining date (contract staff: the contract period).</div></div>
+    <div class="page-head"><div><h1>Leave balance</h1><div class="muted small">Everyone on the Staff page is listed here automatically, except temporary staff without “Leave balance applies” ticked on the Staff page. Leave entered in the duty rosters is deducted automatically; for staff not on a roster, click their name to record leave by dates. Each leave year starts on the joining date (contract staff: the contract period).</div></div>
       <div class="spacer"></div>
       <div class="btn-row">${can('staff_view') ? html`<a class="btn" href="#/staff">${icon('users')} Staff list</a>` : ''}${d.can_edit ? html`<button class="btn" id="ent">${icon('calendar-range')} Leave days per year</button>` : ''}<button class="btn" id="xls">${icon('file-spreadsheet')} Export Excel</button><button class="btn" data-print>${icon('printer')} Print</button></div></div>
     ${missing ? html`<div class="rule-warn no-print" style="margin-bottom:14px">${missing} staff ${missing === 1 ? 'has' : 'have'} no joining date yet, so their leave is counted for the calendar year (January – December). ${d.can_edit ? 'Click a name to add the joining date.' : ''}</div>` : ''}
@@ -3556,7 +3576,7 @@ async function leaveDetail(id, date, canEdit) {
 const EMP = { permanent: 'Permanent', contract: 'Contract', temporary: 'Temporary' };
 // 'ended' | 'ending' (30 days) | '' for a contract
 const contractState = (s) => (s.employment === 'contract' && s.contract_end ? (daysUntil(s.contract_end) < 0 ? 'ended' : daysUntil(s.contract_end) <= 30 ? 'ending' : '') : '');
-const staffTypeBadges = (s) => html`<span class="badge ${s.employment === 'temporary' ? 'warn' : s.employment === 'contract' ? 'info' : 'ok'}">${EMP[s.employment] || 'Permanent'}</span> <span class="badge ${s.foreign_worker ? 'info' : ''}">${s.foreign_worker ? 'Foreign' : 'Local'}</span>
+const staffTypeBadges = (s) => html`<span class="badge ${s.employment === 'temporary' ? 'warn' : s.employment === 'contract' ? 'info' : 'ok'}">${EMP[s.employment] || 'Permanent'}${s.temp_leave ? ' · leave' : ''}</span> <span class="badge ${s.foreign_worker ? 'info' : ''}">${s.foreign_worker ? 'Foreign' : 'Local'}</span>
   ${s.employment === 'contract' && s.contract_end ? html`<div class="small ${contractState(s) ? 'st-warn' : 'muted'}">${contractState(s) === 'ended' ? `Contract ended ${fmtDate(s.contract_end)}` : `${fmtDate(s.contract_start)} – ${fmtDate(s.contract_end)}${contractState(s) === 'ending' ? ` · ends in ${daysUntil(s.contract_end)} day${daysUntil(s.contract_end) === 1 ? '' : 's'}` : ''}`}</div>` : ''}`;
 const serviceYears = (joined) => {
   if (!joined) return '';
@@ -3579,7 +3599,8 @@ function staffForm(s, d, preset = {}) {
     <div class="st-move" hidden><label>Moving from</label><input type="date" name="move_from" value="${today()}"><div class="field-hint">Past weeks stay on the old roster and still count for leave.</div></div>
     <div><label>Joined on</label><input type="date" name="joined_date" value="${s.joined_date || ''}"><div class="field-hint">Used for leave years and work anniversaries.</div></div>
     <div class="full"><label>Employment</label><div class="seg-pick">${Object.entries(EMP).map(([k, l]) => html`<label class="check"><input type="radio" name="employment" value="${k}" ${s.employment === k ? raw('checked') : ''}> ${l}</label>`)}</div>
-      <div class="field-hint">Contract staff get leave pro-rated to their contract and are in the Staff fund. Temporary staff are not in Leave balance or Staff fund.</div></div>
+      <div class="field-hint">Contract staff get leave pro-rated to their contract and are in the Staff fund. Temporary staff are not in the Staff fund, and are in Leave balance only when ticked below.</div></div>
+    <div class="full st-templeave"><label class="check"><input type="checkbox" name="temp_leave" ${s.temp_leave ? raw('checked') : ''}> Leave balance applies</label><div class="field-hint">Tick if this temporary staff member gets leave like permanent staff. They will then show in Leave balance and Leave plan.</div></div>
     <div class="st-contract"><label>Contract start *</label><input type="date" name="contract_start" value="${s.contract_start || ''}"></div>
     <div class="st-contract"><label>Contract end *</label><input type="date" name="contract_end" value="${s.contract_end || ''}"><div class="field-hint" id="stLen"></div></div>
     <div><label>Local / foreign</label><div class="seg-pick"><label class="check"><input type="radio" name="foreign_worker" value="" ${!s.foreign_worker ? raw('checked') : ''}> Local</label><label class="check"><input type="radio" name="foreign_worker" value="1" ${s.foreign_worker ? raw('checked') : ''}> Foreign</label></div>
@@ -3591,6 +3612,7 @@ function staffForm(s, d, preset = {}) {
   const syncContract = () => {
     const on = f.employment.value === 'contract';
     $$('.st-contract', m.el).forEach((x) => { x.hidden = !on; $('input', x).required = on; });
+    $('.st-templeave', m.el).hidden = f.employment.value !== 'temporary';
     const a = f.contract_start.value, b = f.contract_end.value;
     $('#stLen', m.el).textContent = on && a && b && b >= a ? `${Math.round((Date.parse(b) - Date.parse(a)) / 86400000) + 1} days — leave days are pro-rated to this` : '';
   };
@@ -3605,7 +3627,7 @@ function staffForm(s, d, preset = {}) {
       if (!f.reportValidity()) return;
       const body = { name: f.name.value, designation: f.designation.value, section: f.section.value, joined_date: f.joined_date.value,
         employment: f.employment.value, foreign_worker: f.foreign_worker.value === '1', active: isNew ? true : f.active.checked,
-        contract_start: f.contract_start.value, contract_end: f.contract_end.value };
+        contract_start: f.contract_start.value, contract_end: f.contract_end.value, temp_leave: f.employment.value === 'temporary' && f.temp_leave.checked };
       if (body.employment === 'contract' && body.contract_end < body.contract_start) throw new Error('The contract end must be after the start');
       if (!isNew && body.section !== origSection && origSection !== 'other') {
         body.move_from = f.move_from.value || today();

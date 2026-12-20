@@ -473,6 +473,9 @@ table.roster tr.r-extra td.r-oncall, table.roster tr.r-extra td.r-xlabel { color
 table.roster tr.r-extra.r-ocrow td { color: #c0392b; }
 table.roster td.r-xlabel { font-weight: 700; font-size: .75rem; position: relative; }
 table.roster.editing td.r-in { padding: 0; }
+table.roster td.r-nj { background: repeating-linear-gradient(135deg, #e5e7eb 0 6px, #f3f4f6 6px 12px); }
+table.roster.editing td.r-nj button.r-cell { cursor: not-allowed; }
+@media print { table.roster td.r-nj { background: #fff; } }
 table.roster.editing td.r-in input { width: 100%; min-width: 58px; border: 0; background: transparent; text-align: center; padding: 6px 2px; font: inherit; color: inherit; border-radius: 0; box-shadow: none; }
 table.roster.editing td.r-in input:focus { outline: 2px solid var(--brand); outline-offset: -2px; background: #fff; }
 table.roster td.r-saving { opacity: .55; }
