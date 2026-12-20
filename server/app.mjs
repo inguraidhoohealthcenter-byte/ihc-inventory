@@ -802,6 +802,17 @@ route('DELETE', '/funds/budget', async ({ user, url }) => {
   await q(`delete from budget_allocations where year = $1 and gl_code = $2`, [year, url.searchParams.get('gl') || '']);
   return budgetFor(year);
 });
+// Who is in the staff fund: ticked on the Staff page. Without a tick choice, permanent and contract staff are in
+// and temporary staff are not. The choices are kept in settings ('fund_staff' = { id: true/false }), no database change.
+async function fundChoices() {
+  try { const v = JSON.parse((await q1(`select value from settings where key = 'fund_staff'`))?.value || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; }
+}
+const inFund = (s, ch) => (typeof ch[s.id] === 'boolean' ? ch[s.id] : s.employment !== 'temporary');
+async function setFund(id, on) {
+  const ch = await fundChoices();
+  ch[id] = !!on;
+  await q(`insert into settings(key, value) values ('fund_staff', $1) on conflict (key) do update set value = excluded.value`, [JSON.stringify(ch)]);
+}
 // Staff fund: each person's contributions for a month, and the whole year
 route('GET', '/funds/staff', async ({ user, url }) => {
   needPerm(user, 'stafffund_view');
@@ -812,8 +823,9 @@ route('GET', '/funds/staff', async ({ user, url }) => {
     where fund = 'staff' and direction = 'in' and staff_id is not null and period like $1 group by staff_id, period`, [`${year}-%`]);
   const by = {};
   for (const p of paid) (by[p.staff_id] ||= {})[p.period] = money(p.amount);
-  // Temporary staff are not in the staff fund (kept only if they already paid in this year)
-  return { year, staff: staff.filter((s) => s.employment !== 'temporary' || by[s.id]).map((s) => ({ ...s, roster: sectionName(s.section), paid: by[s.id] || {} })), config: await fundConfig() };
+  // Only staff ticked for the staff fund (anyone who already paid in this year stays listed)
+  const ch = await fundChoices();
+  return { year, staff: staff.filter((s) => inFund(s, ch) || by[s.id]).map((s) => ({ ...s, roster: sectionName(s.section), paid: by[s.id] || {} })), config: await fundConfig() };
 });
 route('POST', '/funds/staff', async ({ user, body }) => {
   needPerm(user, 'stafffund_edit');
@@ -1890,8 +1902,9 @@ route('GET', '/staff', async ({ user }) => {
       exists (select 1 from roster_entries e where e.section = s.section and e.row_key = 's' || s.id) as has_duty
     from roster_staff s order by s.active desc, case s.section when 'hca' then 1 when 'nurses' then 2 when 'doctors' then 3 else 4 end, s.sort_order, s.name`);
   const tl = new Set(await tempLeaveIds());
-  return { staff: staff.map((x) => ({ ...x, roster: sectionName(x.section), temp_leave: x.employment === 'temporary' && tl.has(x.id) })), sections: { ...ROSTER_SECTIONS, other: sectionName('other') },
-    can_edit: can(user, 'staff_edit'), ready: hasEmployment, contract_ready: hasContract };
+  const ch = await fundChoices();
+  return { staff: staff.map((x) => ({ ...x, roster: sectionName(x.section), temp_leave: x.employment === 'temporary' && tl.has(x.id), in_fund: inFund(x, ch) })), sections: { ...ROSTER_SECTIONS, other: sectionName('other') },
+    can_edit: can(user, 'staff_edit'), can_fund: can(user, 'staff_edit') || can(user, 'stafffund_edit'), ready: hasEmployment, contract_ready: hasContract };
 });
 function staffBody(body) {
   const section = String(body.section || 'other');
@@ -1960,6 +1973,13 @@ route('PUT', '/staff/:id', async ({ user, params, body }) => {
   if (hasContract) await q(`update roster_staff set contract_start = $2, contract_end = $3 where id = $1`, [old.id, b.cstart, b.cend]);
   if (body.temp_leave !== undefined || b.employment !== 'temporary') await setTempLeave(old.id, b.employment === 'temporary' && bool(body.temp_leave));
   return { ok: true };
+});
+// Staff fund tick on the Staff page
+route('PUT', '/staff/:id/fund', async ({ user, params, body }) => {
+  needPerm(user, ['staff_edit', 'stafffund_edit'], 'You do not have permission to change who is in the staff fund');
+  const s = await q1(`select id from roster_staff where id = $1`, [intOrNull(params.id)]) ?? fail(404, 'Not found');
+  await setFund(s.id, bool(body.in_fund));
+  return { ok: true, in_fund: bool(body.in_fund) };
 });
 // Put someone from the staff list (not on a duty roster yet) onto a roster
 route('POST', '/roster/:section/staff/pick', async ({ user, params, body }) => {
