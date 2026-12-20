@@ -1555,8 +1555,9 @@ route('GET', '/roster/:section', async ({ user, params, url }) => {
   const usedIds = [...used].filter((k) => /^s\d+$/.test(k)).map((k) => +k.slice(1));
   const pastDes = Object.fromEntries((await q(`select key, value from settings where key = any($1)`, [usedIds.map((i) => 'staffpast:' + i)]))
     .map((r) => [+r.key.slice(10), JSON.parse(r.value || '{}')[section]]));
-  const staff = (await q(`select id, designation, name, sort_order, active, foreign_worker, section from roster_staff where section = $1 or id = any($2) order by sort_order, id`, [section, usedIds]))
-    .map((s) => (s.section === section ? { ...s, on_week: s.active || used.has('s' + s.id) }
+  const staff = (await q(`select id, designation, name, sort_order, active, foreign_worker, section, joined_date::text as joined_date from roster_staff where section = $1 or id = any($2) order by sort_order, id`, [section, usedIds]))
+    // someone who joins after this week is not shown on it (unless something was already entered for them)
+    .map((s) => (s.section === section ? { ...s, on_week: (s.active && !(s.joined_date > end)) || used.has('s' + s.id) }
       : { ...s, designation: pastDes[s.id] || s.designation, active: false, moved: true, now_on: sectionName(s.section), on_week: true }));
   const cells = {};
   const prevCells = {};
@@ -1616,12 +1617,20 @@ route('PUT', '/holidays', async ({ user, body }) => {
   await q(`insert into settings(key, value) values ('public_holidays', $1) on conflict (key) do update set value = excluded.value`, [JSON.stringify(clean)]);
   return { holidays: clean };
 });
+// Staff boxes before the person's joined date cannot be filled (clearing them is always allowed).
+async function joinedOf(keys) {
+  const ids = [...new Set(keys)].filter((k) => /^s\d+$/.test(k)).map((k) => +k.slice(1));
+  if (!ids.length) return new Map();
+  return new Map((await q(`select id, joined_date::text as j, name from roster_staff where id = any($1) and joined_date is not null`, [ids])).map((r) => ['s' + r.id, r]));
+}
 route('PUT', '/roster/:section/cell', async ({ user, params, body }) => {
   needRosterEditor(user, params.section);
   const section = rosterSection(params.section);
   const key = await checkRowKey(section, String(body.row_key || ''));
   const date = dateOrNull(body.date) ?? fail(400, 'Date is required');
   const value = cellValue(body.value);
+  const jn = (await joinedOf([key])).get(key);
+  if (value && jn && date < jn.j) fail(400, `${jn.name} joined on ${jn.j.split('-').reverse().join('-')}. Days before that can't be filled.`);
   if (!value) await q(`delete from roster_entries where section=$1 and row_key=$2 and duty_date=$3`, [section, key, date]);
   else {
     await q(`insert into roster_entries(section, row_key, duty_date, value, updated_by) values ($1,$2,$3,$4,$5)
@@ -1645,9 +1654,11 @@ route('PUT', '/roster/:section/bulk', async ({ user, params, body }) => {
     return { key, date: dateOrNull(c.date) ?? fail(400, 'Date is required'), value: cellValue(c.value), replace: c.replace === true };
   });
   const onlyEmpty = bool(body.only_empty);
+  const joined = await joinedOf(clean.map((c) => c.key));
   let saved = 0;
   await tx(async (t) => {
     for (const c of clean) {
+      if (c.value && joined.has(c.key) && c.date < joined.get(c.key).j) continue; // before they joined
       if (!c.value) { await t.q(`delete from roster_entries where section=$1 and row_key=$2 and duty_date=$3`, [section, c.key, c.date]); continue; }
       const r = await t.q(
         `insert into roster_entries(section, row_key, duty_date, value, updated_by) values ($1,$2,$3,$4,$5)
@@ -1664,11 +1675,13 @@ route('PUT', '/roster/:section/row', async ({ user, params, body }) => {
   const key = await checkRowKey(section, String(body.row_key || ''));
   const start = weekStart(body.week);
   const value = cellValue(body.value);
+  const jn = (await joinedOf([key])).get(key);
+  const from = jn && jn.j > start ? jn.j : start; // only from the day they joined
   await tx(async (t) => {
     await t.q(`delete from roster_entries where section=$1 and row_key=$2 and duty_date between $3 and $4`, [section, key, start, addDaysISO(start, 6)]);
-    if (value) {
+    if (value && from <= addDaysISO(start, 6)) {
       await t.q(`insert into roster_entries(section, row_key, duty_date, value, updated_by)
-                 select $1, $2, d::date, $4, $5 from generate_series($3::date, $3::date + 6, interval '1 day') d`, [section, key, start, value, user.id]);
+                 select $1, $2, d::date, $4, $5 from generate_series($3::date, $6::date, interval '1 day') d`, [section, key, from, value, user.id, addDaysISO(start, 6)]);
     }
   });
   return { ok: true };
@@ -1684,7 +1697,8 @@ route('POST', '/roster/:section/copy', async ({ user, params, body }) => {
       `insert into roster_entries(section, row_key, duty_date, value, updated_by)
        select e.section, e.row_key, e.duty_date + 7, e.value, $4 from roster_entries e
         where e.section = $1 and e.duty_date between $2 and $3
-          and (e.row_key not like 's%' or exists (select 1 from roster_staff s where 's' || s.id = e.row_key and s.active and s.section = e.section))
+          and (e.row_key not like 's%' or exists (select 1 from roster_staff s where 's' || s.id = e.row_key and s.active and s.section = e.section
+                                                   and (s.joined_date is null or s.joined_date <= e.duty_date + 7)))
        returning 1`, [section, from, addDaysISO(from, 6), user.id]);
     return rows.length;
   });
@@ -1857,13 +1871,26 @@ async function contractCols(alias = '') {
 // employment, contract_start, contract_end for a staff select
 const staffTypeCols = async (alias = '') => `${(await employmentCol()) === 'employment' ? alias + 'employment' : `'permanent'::text`} as employment, ${await contractCols(alias)}`;
 const EMPLOYMENT = ['permanent', 'temporary', 'contract'];
+// Temporary staff chosen on the Staff page to have leave balance (and leave plans) like permanent staff.
+// Kept as a list of staff ids in the settings table, so no database change is needed.
+async function tempLeaveIds() {
+  try { const v = JSON.parse((await q1(`select value from settings where key = 'temp_leave_staff'`))?.value || '[]'); return Array.isArray(v) ? v.map(Number).filter(Number.isInteger) : []; } catch { return []; }
+}
+async function setTempLeave(id, on) {
+  const ids = new Set(await tempLeaveIds());
+  if (on) ids.add(id); else ids.delete(id);
+  await q(`insert into settings(key, value) values ('temp_leave_staff', $1) on conflict (key) do update set value = excluded.value`, [JSON.stringify([...ids].sort((a, b) => a - b))]);
+}
+// SQL condition: not temporary, or temporary with leave balance ticked ($n = the id list)
+const leaveStaffCond = async (n, alias = '') => `(${(await employmentCol()) === 'employment' ? alias + 'employment' : `'permanent'`} <> 'temporary' or ${alias}id = any($${n}::int[]))`;
 route('GET', '/staff', async ({ user }) => {
   needPerm(user, 'staff_view');
   const staff = await q(`select s.id, s.section, s.designation, s.name, s.active, s.foreign_worker, ${await staffTypeCols('s.')},
       s.joined_date::text as joined_date, s.sort_order,
       exists (select 1 from roster_entries e where e.section = s.section and e.row_key = 's' || s.id) as has_duty
     from roster_staff s order by s.active desc, case s.section when 'hca' then 1 when 'nurses' then 2 when 'doctors' then 3 else 4 end, s.sort_order, s.name`);
-  return { staff: staff.map((x) => ({ ...x, roster: sectionName(x.section) })), sections: { ...ROSTER_SECTIONS, other: sectionName('other') },
+  const tl = new Set(await tempLeaveIds());
+  return { staff: staff.map((x) => ({ ...x, roster: sectionName(x.section), temp_leave: x.employment === 'temporary' && tl.has(x.id) })), sections: { ...ROSTER_SECTIONS, other: sectionName('other') },
     can_edit: can(user, 'staff_edit'), ready: hasEmployment, contract_ready: hasContract };
 });
 function staffBody(body) {
@@ -1902,6 +1929,7 @@ route('POST', '/staff', async ({ user, body }) => {
   const id = (await q1(`insert into roster_staff(section, designation, name, sort_order, joined_date, foreign_worker, active${emp ? ', employment' : ''})
     values ($1,$2,$3,$4,$5,$6,$7${emp ? ',$8' : ''}) returning id`,
     [b.section, b.designation, b.name, await nextSort(b.section, b.designation), b.joined, b.foreign, b.active, ...(emp ? [b.employment] : [])])).id;
+  if (b.employment === 'temporary' && bool(body.temp_leave)) await setTempLeave(id, true);
   if (hasContract) await q(`update roster_staff set contract_start = $2, contract_end = $3 where id = $1`, [id, b.cstart, b.cend]);
   return { id };
 });
@@ -1930,6 +1958,7 @@ route('PUT', '/staff/:id', async ({ user, params, body }) => {
     [old.id, b.section, b.designation, b.name, b.joined, b.foreign, b.active, sort, ...(emp ? [b.employment] : [])]);
   await contractCols();
   if (hasContract) await q(`update roster_staff set contract_start = $2, contract_end = $3 where id = $1`, [old.id, b.cstart, b.cend]);
+  if (body.temp_leave !== undefined || b.employment !== 'temporary') await setTempLeave(old.id, b.employment === 'temporary' && bool(body.temp_leave));
   return { ok: true };
 });
 // Put someone from the staff list (not on a duty roster yet) onto a roster
@@ -1947,8 +1976,8 @@ route('GET', '/leave-balance', async ({ user, url }) => {
   const date = dateOrNull(url.searchParams.get('date')) || todayMV();
   const types = await leaveEntitlements();
   const staff = await q(`select id, section, designation, name, foreign_worker, joined_date::text as joined_date, ${await staffTypeCols()} from roster_staff where active
-                         and ${await employmentCol()} <> 'temporary'
-                         order by case section when 'hca' then 1 when 'nurses' then 2 when 'doctors' then 3 else 4 end, sort_order, name`);
+                         and ${await leaveStaffCond(1)}
+                         order by case section when 'hca' then 1 when 'nurses' then 2 when 'doctors' then 3 else 4 end, sort_order, name`, [await tempLeaveIds()]);
   const entries = staff.length ? await leaveRows(staff, addDaysISO(date, -367), addDaysISO(date, 367)) : {};
   const adjs = staff.length ? await leaveAdjustments(staff) : {};
   const hols = await holidayMap();
@@ -2079,8 +2108,8 @@ route('GET', '/leave-plans', async ({ user, url }) => {
   await needPlans();
   const year = /^\d{4}$/.test(url.searchParams.get('year') || '') ? +url.searchParams.get('year') : +todayMV().slice(0, 4);
   const from = `${year}-01-01`, to = `${year}-12-31`;
-  const staff = await q(`select id, name, designation, section, foreign_worker from roster_staff where active and ${await employmentCol()} <> 'temporary'
-    order by case section when 'hca' then 1 when 'nurses' then 2 when 'doctors' then 3 else 4 end, sort_order, name`);
+  const staff = await q(`select id, name, designation, section, foreign_worker from roster_staff where active and ${await leaveStaffCond(1)}
+    order by case section when 'hca' then 1 when 'nurses' then 2 when 'doctors' then 3 else 4 end, sort_order, name`, [await tempLeaveIds()]);
   const plans = await q(`select p.id, p.staff_id, p.code, p.date_from::text as date_from, p.date_to::text as date_to, p.status, p.note,
       p.created_at, c.full_name as created_by, p.decided_at, d.full_name as decided_by
     from leave_plans p left join users c on c.id = p.created_by left join users d on d.id = p.decided_by
