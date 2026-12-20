@@ -592,7 +592,7 @@ function cardify(root) {
       const foot = tr.parentElement.tagName === 'TFOOT';
       for (const td of tr.children) {
         if (!td.hasAttribute('data-label')) td.setAttribute('data-label', foot ? '' : heads[col] || '');
-        if (td.querySelector('input, select, textarea')) td.classList.add('stack');
+        if (td.querySelector('input:not([type=checkbox]):not([type=radio]), select, textarea')) td.classList.add('stack');
         col += td.colSpan || 1;
       }
     }
@@ -3599,7 +3599,7 @@ function staffForm(s, d, preset = {}) {
     <div class="st-move" hidden><label>Moving from</label><input type="date" name="move_from" value="${today()}"><div class="field-hint">Past weeks stay on the old roster and still count for leave.</div></div>
     <div><label>Joined on</label><input type="date" name="joined_date" value="${s.joined_date || ''}"><div class="field-hint">Used for leave years and work anniversaries.</div></div>
     <div class="full"><label>Employment</label><div class="seg-pick">${Object.entries(EMP).map(([k, l]) => html`<label class="check"><input type="radio" name="employment" value="${k}" ${s.employment === k ? raw('checked') : ''}> ${l}</label>`)}</div>
-      <div class="field-hint">Contract staff get leave pro-rated to their contract and are in the Staff fund. Temporary staff are not in the Staff fund, and are in Leave balance only when ticked below.</div></div>
+      <div class="field-hint">Contract staff get leave pro-rated to their contract. Temporary staff are in Leave balance only when ticked below. Who is in the Staff fund is ticked in the staff list.</div></div>
     <div class="full st-templeave"><label class="check"><input type="checkbox" name="temp_leave" ${s.temp_leave ? raw('checked') : ''}> Leave balance applies</label><div class="field-hint">Tick if this temporary staff member gets leave like permanent staff. They will then show in Leave balance and Leave plan.</div></div>
     <div class="st-contract"><label>Contract start *</label><input type="date" name="contract_start" value="${s.contract_start || ''}"></div>
     <div class="st-contract"><label>Contract end *</label><input type="date" name="contract_end" value="${s.contract_end || ''}"><div class="field-hint" id="stLen"></div></div>
@@ -3667,10 +3667,11 @@ PAGES.staff = async (view, { query }) => {
         <div><label>Local / foreign</label><select id="stN"><option value="">All</option><option value="local" ${nat === 'local' ? raw('selected') : ''}>Local</option><option value="foreign" ${nat === 'foreign' ? raw('selected') : ''}>Foreign</option></select></div>
         <div style="align-self:end"><label class="check"><input type="checkbox" id="stOld" ${showOld ? raw('checked') : ''}> Show staff who left</label></div>
       </div></div>
-      <div class="table-wrap"><table class="staff-list"><thead><tr><th>Name</th><th>Duty roster</th><th>Type</th><th>Joined</th><th>Service</th><th></th></tr></thead><tbody>
+      <div class="table-wrap"><table class="staff-list"><thead><tr><th>Name</th><th>Duty roster</th><th>Type</th><th>Joined</th><th>Service</th><th class="st-fund-h">Staff fund</th><th></th></tr></thead><tbody>
       ${list.length ? list.map((s) => html`<tr class="${d.can_edit ? 'clickable' : ''} ${s.active ? '' : 'st-left'}" data-id="${s.id}"><td><b>${s.name}</b><div class="muted small">${s.designation}</div></td>
         <td>${s.roster}</td><td>${staffTypeBadges(s)}</td><td>${s.joined_date ? fmtDate(s.joined_date) : html`<span class="muted">—</span>`}</td><td>${serviceYears(s.joined_date)}</td>
-        <td>${s.active ? '' : html`<span class="badge">Left</span>`}</td></tr>`) : html`<tr><td colspan="6" class="empty">No staff match.</td></tr>`}
+        <td class="st-fund"><label class="check" title="In the staff fund"><input type="checkbox" data-fund="${s.id}" ${s.in_fund ? raw('checked') : ''} ${d.can_fund ? '' : raw('disabled')} aria-label="${s.name} in the staff fund"></label></td>
+        <td>${s.active ? '' : html`<span class="badge">Left</span>`}</td></tr>`) : html`<tr><td colspan="7" class="empty">No staff match.</td></tr>`}
       </tbody></table></div><div class="panel-foot muted small">${list.length} shown</div></div>`.s;
     const keep = () => { const qs = new URLSearchParams(); if (q) qs.set('q', q); if (roster) qs.set('roster', roster); if (emp) qs.set('emp', emp); if (nat) qs.set('nat', nat); if (showOld) qs.set('old', '1'); history.replaceState(null, '', '#/staff' + (qs.toString() ? '?' + qs : '')); };
     $('#stQ', view).oninput = (e) => { q = e.target.value; keep(); const pos = e.target.selectionStart; draw(); const i = $('#stQ', view); i.focus(); i.setSelectionRange(pos, pos); };
@@ -3679,9 +3680,19 @@ PAGES.staff = async (view, { query }) => {
     $('#stN', view).onchange = (e) => { nat = e.target.value; keep(); draw(); };
     $('#stOld', view).onchange = (e) => { showOld = e.target.checked; keep(); draw(); };
     $('#stAdd', view)?.addEventListener('click', async () => { if (await staffForm(null, d, roster ? { section: roster } : {})) route(); });
-    if (d.can_edit) $$('tr[data-id]', view).forEach((tr) => tr.onclick = async () => { if (await staffForm(d.staff.find((x) => x.id === +tr.dataset.id), d)) route(); });
-    $('#stXls', view).onclick = () => downloadXLSX(`ihc-staff-${today()}.xlsx`, ['Name', 'Designation', 'Duty roster', 'Employment', 'Contract start', 'Contract end', 'Local / Foreign', 'Joined', 'Service', 'Status'],
-      list.map((s) => [s.name, s.designation, s.roster, EMP[s.employment] || 'Permanent', s.contract_start || '', s.contract_end || '', s.foreign_worker ? 'Foreign' : 'Local', s.joined_date || '', serviceYears(s.joined_date), s.active ? 'Working' : 'Left']),
+    if (d.can_edit) $$('tr[data-id]', view).forEach((tr) => tr.onclick = async (e) => { if (e.target.closest('.st-fund')) return; if (await staffForm(d.staff.find((x) => x.id === +tr.dataset.id), d)) route(); });
+    $$('[data-fund]', view).forEach((cb) => {
+      cb.closest('td').addEventListener('click', (e) => e.stopPropagation());
+      cb.onchange = async () => {
+        const s = d.staff.find((x) => x.id === +cb.dataset.fund);
+        cb.disabled = true;
+        try { await PUT(`/staff/${s.id}/fund`, { in_fund: cb.checked }); s.in_fund = cb.checked; toast(`${s.name} ${cb.checked ? 'added to' : 'taken out of'} the staff fund`, 'ok'); }
+        catch (e) { cb.checked = !cb.checked; toast(e.message, 'error'); }
+        cb.disabled = false;
+      };
+    });
+    $('#stXls', view).onclick = () => downloadXLSX(`ihc-staff-${today()}.xlsx`, ['Name', 'Designation', 'Duty roster', 'Employment', 'Contract start', 'Contract end', 'Local / Foreign', 'Joined', 'Service', 'Staff fund', 'Status'],
+      list.map((s) => [s.name, s.designation, s.roster, EMP[s.employment] || 'Permanent', s.contract_start || '', s.contract_end || '', s.foreign_worker ? 'Foreign' : 'Local', s.joined_date || '', serviceYears(s.joined_date), s.in_fund ? 'Yes' : 'No', s.active ? 'Working' : 'Left']),
       { title: 'Staff — Inguraidhoo Health Center', subtitle: `As of ${fmtDate(today())}`, sheet: 'Staff', text: ['Joined', 'Contract start', 'Contract end'] });
   };
   draw();

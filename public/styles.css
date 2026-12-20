@@ -1083,3 +1083,7 @@ tr[hidden] { display: none !important; }
 .pl-acts .btn { margin-left: 4px; }
 @media print { .pl-wrap { overflow: visible; } .pl-chart { min-width: 0; } .pl-name { position: static; } .pl-bar { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
 @media (max-width: 760px) { .pl-row { grid-template-columns: 130px 1fr; } .pl-chart { min-width: 760px; } }
+.staff-list th.st-fund-h, .staff-list td.st-fund { text-align: center; width: 1%; white-space: nowrap; }
+.staff-list td.st-fund label.check { justify-content: center; padding: 6px; cursor: pointer; }
+.staff-list td.st-fund input { width: 20px; height: 20px; }
+@media (max-width: 760px) { table.cardify.staff-list td.st-fund { width: auto; text-align: right; } table.cardify.staff-list td.st-fund label.check { display: inline-flex; padding: 2px 0; } }
