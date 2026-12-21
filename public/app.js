@@ -1607,8 +1607,9 @@ async function fundEntryForm({ fund, direction, entry = null, staff = null }, on
   const m = modal(title, html`<form class="form-grid">
     <div><label>Date *</label><input name="date" type="date" required value="${e.date}"></div>
     <div><label>Amount (MVR) *</label><input name="amount" type="number" step="0.01" min="0.01" required value="${e.amount}"></div>
-    <div class="full"><label>Description</label><input name="description" maxlength="300" value="${e.description || ''}" placeholder="${dir === 'in' ? (fund === 'petty' ? 'e.g. Petty cash received from MOH' : 'e.g. Donation, fundraising') : 'e.g. Tea and refreshments for staff meeting'}"></div>
-    ${dir === 'out' ? html`<div class="full"><label>GL code</label><select name="gl_code">${glOptions(gls, e.gl_code, 'No GL code', true)}</select></div>` : ''}
+    ${dir === 'out' || fund === 'petty' ? html`<div class="full"><label>GL code <span class="muted small">(optional)</span></label><select name="gl_code">${glOptions(gls, e.gl_code, dir === 'in' ? 'General — no GL code' : 'No GL code', true)}</select>
+      ${dir === 'in' ? html`<div class="muted small" style="margin-top:4px">Leave as “General” for money received for petty cash in general, or choose the GL code it is for.</div>` : ''}</div>` : ''}
+    <div class="full"><label>${dir === 'in' && fund === 'petty' ? 'Note' : 'Description'}</label><input name="description" maxlength="300" value="${e.description || ''}" placeholder="${dir === 'in' ? (fund === 'petty' ? 'e.g. Petty cash received from MOH' : 'e.g. Donation, fundraising') : fund === 'budget' ? 'e.g. Payment made outside a voucher' : 'e.g. Tea and refreshments for staff meeting'}"></div>
     ${fund === 'staff' && dir === 'in' && staff ? html`<div><label>From staff member</label><select name="staff_id"><option value="">— Not a staff contribution —</option>${staff.map((x) => html`<option value="${x.id}" ${String(x.id) === String(e.staff_id) ? raw('selected') : ''}>${x.name}</option>`)}</select></div>
       <div><label>For month</label><input name="period" type="month" value="${e.period || today().slice(0, 7)}"></div>` : ''}
   </form>`, { foot: html`${entry ? html`<button class="btn danger" data-a="del" style="margin-right:auto">${icon('trash-2')} Delete</button>` : ''}<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Save</button>` });
@@ -1720,13 +1721,14 @@ function wireFund(view, fund, d, from, to, reload, staff = null) {
 PAGES.budget = async (view, { query }) => {
   const year = +(query.get('year') || thisYear());
   let b, gls, sum;
-  try { [b, gls, sum] = await Promise.all([GET('/funds/budget?year=' + year), glList(), GET('/funds/summary?year=' + year)]); }
+  let ent;
+  try { [b, gls, sum, ent] = await Promise.all([GET('/funds/budget?year=' + year), glList(), GET('/funds/summary?year=' + year), GET(`/funds/entries?fund=budget&from=${year}-01-01&to=${year}-12-31`)]); }
   catch (e) { if (finSetupMissing(e)) { view.innerHTML = html`<div class="page-head"><h1>Budget</h1></div>${finSetupNote()}`.s; return; } throw e; }
   const pct = (r) => (r.allocated > 0 ? Math.round((r.spent / r.allocated) * 100) : r.spent > 0 ? 100 : 0);
   const years = [...new Set([thisYear() - 2, thisYear() - 1, thisYear(), thisYear() + 1, year])].sort();
   view.innerHTML = html`<div class="page-head"><div><h1>Budget ${year}</h1><div class="muted small">Set a general budget, a budget for each GL code, or both. Budget payment vouchers are taken off automatically.</div></div><span class="spacer"></span>
       <select id="budYear" style="width:auto">${years.map((y) => html`<option ${y === year ? raw('selected') : ''}>${y}</option>`)}</select>
-      <button class="btn" id="budGl">${icon('plus')} Add GL code</button><button class="btn primary" id="budAdd">${icon('plus')} Set budget</button></div>
+      <button class="btn" id="budGl">${icon('plus')} Add GL code</button><button class="btn" data-io="out">${icon('arrow-up-from-line')} Money out</button><button class="btn primary" id="budAdd">${icon('plus')} Set budget</button></div>
     <div class="fin-cards">
       <div class="fin-card"><span>Budget ${year}</span><b>${fmtMoney(b.allocated)}</b></div>
       <div class="fin-card"><span>Spent</span><b class="fin-out">${fmtMoney(b.spent)}</b><small>${b.allocated ? Math.round((b.spent / b.allocated) * 100) + '% used' : ''}</small></div>
@@ -1741,8 +1743,13 @@ PAGES.budget = async (view, { query }) => {
         <td>${r.under_general ? html`<span class="small muted">Paid from general budget</span>` : html`<div class="fin-bar ${pct(r) >= 100 ? 'over' : pct(r) >= 80 ? 'near' : ''}"><i style="width:${Math.min(100, pct(r))}%"></i></div><span class="small muted">${r.allocated ? pct(r) + '%' : r.spent ? 'No budget set' : ''}</span>`}</td>
         <td class="fin-acts"><button class="btn small" data-gl-edit="${r.gl_code}" title="${r.has_budget ? 'Change budget' : 'Set budget'}">${icon('pencil')}</button><button class="btn small" data-gl-view="${r.gl_code}" title="Vouchers">${icon('eye')}</button></td></tr>`)}
       </tbody><tfoot><tr><td><b>Total</b></td><td class="num"><b>${fmtNum(b.allocated)}</b></td><td class="num"><b>${fmtNum(b.spent)}</b></td><td class="num"><b>${fmtNum(b.remaining)}</b></td><td colspan="2"></td></tr></tfoot></table></div>`
-      : html`<div class="panel-body muted">No budget set for ${year} yet. Press <b>Set budget</b> to add a general budget or an amount for each GL code.</div>`}</div>`.s;
+      : html`<div class="panel-body muted">No budget set for ${year} yet. Press <b>Set budget</b> to add a general budget or an amount for each GL code.</div>`}</div>
+    <div class="panel"><div class="panel-head"><h2>${icon('history')} Money out ${year}</h2><span class="muted small">Budget vouchers and payments entered by hand</span><span class="spacer"></span><button class="btn small" id="budEntXls">${icon('file-spreadsheet')} Excel</button></div>
+      ${ledgerHtml(ent, { balance: false })}</div>`.s;
   cardify(view);
+  $$('[data-io]', view).forEach((x) => x.onclick = () => fundEntryForm({ fund: 'budget', direction: 'out' }, () => route()));
+  $$('[data-entry]', view).forEach((tr) => { const e = ent.entries.find((x) => String(x.id) === tr.dataset.entry); if (e && !e.pv_no) tr.onclick = () => fundEntryForm({ fund: 'budget', entry: e }, () => route()); });
+  $('#budEntXls', view).onclick = () => ledgerXlsx(ent, `Budget ${year} — money out`, `ihc-budget-money-out-${year}.xlsx`);
   $('#budYear', view).onchange = (e) => { location.hash = '#/budget?year=' + e.target.value; };
   const edit = (gl) => {
     const isEdit = gl !== null, cur = isEdit ? b.rows.find((r) => r.gl_code === gl && r.has_budget) : null;
