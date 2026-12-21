@@ -39,10 +39,11 @@ export function amountWords(amount) {
 
 // ---------------------------------------------------------------------------
 // PV numbers: PV/1622/2026/0045 -> PV/1622/2026/0046 (a new year starts again at 0001)
+// Budget vouchers have their own series: B-PV/1622/2027/0001 (prefix 'B-')
 // ---------------------------------------------------------------------------
-export function nextPvNo(latest, year) {
+export function nextPvNo(latest, year, prefix = '') {
   const y = String(year);
-  if (!latest) return `PV/1622/${y}/0001`;
+  if (!latest) return `${prefix}PV/1622/${y}/0001`;
   const m = String(latest).match(/^(.*?)(\d{4})(\D+)(\d+)\s*$/);
   if (m) {
     if (+m[2] < +y) return `${m[1]}${y}${m[3]}${'1'.padStart(m[4].length, '0')}`;

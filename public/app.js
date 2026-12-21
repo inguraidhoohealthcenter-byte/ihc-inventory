@@ -4068,12 +4068,16 @@ PAGES.pv = async (view, ctx = {}) => {
   let cfg = cfg0;
   let hist = hist0, histQ = '', histAll = false;
   const yearOf = (iso) => +(iso || today()).slice(0, 4);
+  // Budget vouchers have their own number series (B-PV/1622/2027/0001); other types use PV/1622/…
+  const isBudgetPv = (t) => /^budget$/i.test(String(t || '').trim());
+  const latestOf = (t) => (isBudgetPv(t) ? cfg.latest_budget : cfg.latest) || '';
+  const nextNo = (t, date) => lib.nextPvNo(latestOf(t), yearOf(date), isBudgetPv(t) ? 'B-' : '');
   const fresh = () => ({ type: 'Budget', account: '', agency: S.settings.center_name ? `R. ${S.settings.center_name.replace(/^R\.\s*/, '')}` : 'R. Inguraidhoo Health Center',
-    date: today(), pvNo: lib.nextPvNo(cfg.latest, yearOf(today())), pvAuto: true, vendor: '', note: '', comments: '', commentsSame: true, currency: 'MVR', rate: 1,
+    date: today(), pvNo: nextNo('Budget', today()), pvAuto: true, vendor: '', note: '', comments: '', commentsSame: true, currency: 'MVR', rate: 1,
     invoices: [{ no: '', date: today(), total: '' }], lines: [{ gl: '', amount: '' }], signatories: cfg.signatories.map((g) => ({ ...g })), sigDate: '', savedNo: '' });
   let v = lsGet(PV_DRAFT, null);
   if (!v || !Array.isArray(v.lines)) v = fresh();
-  if (v.pvAuto) v.pvNo = lib.nextPvNo(cfg.latest, yearOf(v.date));
+  if (v.pvAuto) v.pvNo = nextNo(v.type, v.date);
   const saveDraft = () => lsSet(PV_DRAFT, v);
   const glOptions = (sel) => html`<option value="">Choose GL code…</option>${cfg.gl_codes.map((g) => html`<option ${g === sel ? raw('selected') : ''}>${g}</option>`)}${sel && !cfg.gl_codes.includes(sel) ? html`<option selected>${sel}</option>` : ''}<option value="__add">+ Add new GL code…</option>`;
   const money = (n) => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -4089,7 +4093,7 @@ PAGES.pv = async (view, ctx = {}) => {
           <div class="panel"><div class="panel-head"><h2>${icon('receipt')} Voucher</h2></div><div class="panel-body form-grid">
             <div><label>Type</label><select data-f="type">${lib.PV_TYPES.map((x) => html`<option ${x === v.type ? raw('selected') : ''}>${x}</option>`)}</select><div class="field-hint" id="pvFund"></div></div>
             <div><label>PV number</label><input data-f="pvNo" value="${v.pvNo}" maxlength="60">
-              <div class="field-hint">${v.pvAuto ? html`Next after the latest (${cfg.latest || 'none yet'})` : html`Typed by hand · <a href="#" id="pvAuto">use next number</a>`}</div></div>
+              <div class="field-hint" id="pvNoHint">${v.pvAuto ? html`Next after the latest (${latestOf(v.type) || 'none yet'})` : html`Typed by hand · <a href="#" id="pvAuto">use next number</a>`}</div></div>
             <div><label>Date</label><input type="date" data-f="date" value="${v.date}"><div class="field-hint">Today by default — change if needed</div></div>
             <div><label>Account number</label><input data-f="account" value="${v.account}" maxlength="40"></div>
             <div class="full"><label>Agency</label><input data-f="agency" value="${v.agency}" maxlength="80"></div>
@@ -4216,7 +4220,7 @@ PAGES.pv = async (view, ctx = {}) => {
     $('[data-a=copy]', m.el).onclick = async () => {
       if (busyForm() && !(await confirmBox('Copy as new voucher', 'The form has a voucher that is not saved yet. Replace it with a copy of this one?', 'Copy'))) return;
       m.close();
-      v = { ...sv, pvAuto: true, savedNo: '', date: today(), sigDate: '', pvNo: lib.nextPvNo(cfg.latest, yearOf(today())), invoices: sv.invoices.map((i) => ({ ...i, no: '', date: today() })) };
+      v = { ...sv, pvAuto: true, savedNo: '', date: today(), sigDate: '', pvNo: nextNo(sv.type, today()), invoices: sv.invoices.map((i) => ({ ...i, no: '', date: today() })) };
       saveDraft(); draw(); window.scrollTo({ top: 0, behavior: 'smooth' }); toast(`Copied as ${v.pvNo}. Check the invoice details, then save.`, 'ok');
     };
     $('[data-a=del]', m.el)?.addEventListener('click', async () => {
@@ -4279,7 +4283,8 @@ PAGES.pv = async (view, ctx = {}) => {
         v[k] = k === 'rate' ? (el.value === '' ? 1 : Number(el.value)) : el.value;
         if (k === 'note' && v.commentsSame) v.comments = v.note;
         if (k === 'pvNo') v.pvAuto = false;
-        if (k === 'date' && v.pvAuto) { v.pvNo = lib.nextPvNo(cfg.latest, yearOf(v.date)); const p = $('[data-f=pvNo]', view); if (p) p.value = v.pvNo; }
+        if (k === 'type' && v.pvAuto) { v.pvNo = nextNo(v.type, v.date); const p = $('[data-f=pvNo]', view); if (p) p.value = v.pvNo; const hnt = $('#pvNoHint', view); if (hnt) hnt.textContent = `Next after the latest (${latestOf(v.type) || 'none yet'})`; }
+        if (k === 'date' && v.pvAuto) { v.pvNo = nextNo(v.type, v.date); const p = $('[data-f=pvNo]', view); if (p) p.value = v.pvNo; }
         if (k === 'sigDate' && v.sigDate === v.date) v.sigDate = '';
         soft();
       });
@@ -4295,7 +4300,7 @@ PAGES.pv = async (view, ctx = {}) => {
     $('#addLine', view).onclick = () => { v.lines.push({ gl: '', amount: '' }); saveDraft(); draw(); };
     $$('[data-delinv]', view).forEach((b) => b.onclick = () => { v.invoices.splice(+b.dataset.delinv, 1); saveDraft(); draw(); });
     $$('[data-delline]', view).forEach((b) => b.onclick = () => { v.lines.splice(+b.dataset.delline, 1); saveDraft(); draw(); });
-    $('#pvAuto', view)?.addEventListener('click', (e) => { e.preventDefault(); v.pvAuto = true; v.pvNo = lib.nextPvNo(cfg.latest, yearOf(v.date)); saveDraft(); draw(); });
+    $('#pvAuto', view)?.addEventListener('click', (e) => { e.preventDefault(); v.pvAuto = true; v.pvNo = nextNo(v.type, v.date); saveDraft(); draw(); });
     $('#pvNew', view).onclick = async () => { if (await confirmBox('New voucher', 'Clear this form and start a new voucher with the next PV number?', 'Start new')) { v = fresh(); saveDraft(); draw(); } };
     $('#pvCfg', view).onclick = () => pvSettings();
     const check = () => {
@@ -4325,7 +4330,9 @@ PAGES.pv = async (view, ctx = {}) => {
     let codes = [...cfg.gl_codes];
     const m = modal('PV settings & GL codes', html`<form class="form-grid" id="pvCfgF">
       <div class="full"><label>Latest PV number used</label><input name="latest" value="${cfg.latest}" maxlength="60" placeholder="e.g. PV/1622/2026/0045">
-        <div class="field-hint">Type the last PV number you issued. New vouchers continue from the next number (for example 0045 → 0046). A new year starts again at 0001.</div></div>
+        <div class="field-hint">Type the last PV number you issued for Petty cash and other vouchers. New vouchers continue from the next number (for example 0045 → 0046). A new year starts again at 0001.</div></div>
+      <div class="full"><label>Latest Budget PV number used</label><input name="latest_budget" value="${cfg.latest_budget || ''}" maxlength="60" placeholder="e.g. B-PV/1622/2027/0001">
+        <div class="field-hint">Budget vouchers have their own numbers, starting at B-PV/1622/${new Date().getFullYear()}/0001. Leave empty to start from 0001.</div></div>
       <div class="full"><label>GL codes</label><div class="pv-codes" id="pvCodes"></div>
         <div style="display:flex;gap:8px;margin-top:8px"><input id="pvNewCode" inputmode="numeric" placeholder="Add GL code, e.g. 222010" style="max-width:240px"><button type="button" class="btn" id="pvAddCode">${icon('plus')} Add</button></div></div>
       <div class="full"><label>Default signatures</label>${cfg.signatories.map((g, i) => html`<div class="pv-sig"><input name="label${i}" value="${g.label}" maxlength="40" style="max-width:150px"><input name="name${i}" value="${g.name}" placeholder="Name" maxlength="80"><input name="des${i}" value="${g.designation}" placeholder="Designation" maxlength="100"></div>`)}</div>
@@ -4339,8 +4346,8 @@ PAGES.pv = async (view, ctx = {}) => {
     $('[data-a=c]', m.el).onclick = m.close;
     $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
       const f = $('#pvCfgF', m.el);
-      cfg = await PUT('/pv/config', { latest: f.latest.value, gl_codes: codes, signatories: [0, 1, 2, 3].map((i) => ({ label: f['label' + i].value, name: f['name' + i].value, designation: f['des' + i].value })) });
-      if (v.pvAuto) v.pvNo = lib.nextPvNo(cfg.latest, yearOf(v.date));
+      cfg = await PUT('/pv/config', { latest: f.latest.value, latest_budget: f.latest_budget.value, gl_codes: codes, signatories: [0, 1, 2, 3].map((i) => ({ label: f['label' + i].value, name: f['name' + i].value, designation: f['des' + i].value })) });
+      if (v.pvAuto) v.pvNo = nextNo(v.type, v.date);
       m.close(); toast('PV settings saved', 'ok'); saveDraft(); draw();
     });
   };
