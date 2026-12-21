@@ -1,0 +1,33 @@
+# Keeps the Supabase database awake. The Supabase Free plan pauses a project after about
+# a week with no database activity (for example when staff are on holiday and nobody opens the app).
+# Every day this calls the app's /api/ping, which runs one small database read. No data is sent or changed.
+name: Keep database awake
+
+on:
+  schedule:
+    - cron: '17 3 * * *'   # every day at 03:17 UTC (08:17 Maldives time)
+  workflow_dispatch:       # "Run workflow" button on the Actions tab, to run it by hand
+
+permissions:
+  actions: write           # only used to keep this schedule switched on (see the last step)
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping the app (one small database read)
+        run: |
+          for i in 1 2 3 4 5; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 https://ihc-inventory.pages.dev/api/ping || true)
+            if [ "$code" = "200" ]; then echo "Database is awake (try $i)"; exit 0; fi
+            echo "Try $i returned $code, waiting 60 seconds"; sleep 60
+          done
+          echo "The app did not answer. Check Supabase: the project may be paused." ; exit 1
+
+      # GitHub switches off scheduled jobs in public repositories after 60 days without changes.
+      # Re-enabling this workflow each run keeps the daily schedule going.
+      - name: Keep this daily schedule switched on
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/keepalive.yml/enable"
