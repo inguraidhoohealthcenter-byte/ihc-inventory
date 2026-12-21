@@ -1455,6 +1455,18 @@ async function setStaffGroup(id, group) {
   if (group === 'admin') g[id] = 'admin'; else delete g[id];
   await q(`insert into settings(key, value) values ('staff_group', $1) on conflict (key) do update set value = excluded.value`, [JSON.stringify(g)]);
 }
+// Administrative / Public health staff can also be put on duty rosters while staying in their group
+// (settings 'staff_guest' = { id: ['nurses', ...] }). Their roster boxes count for leave like anyone else's.
+async function guestChoices() {
+  try { const v = JSON.parse((await q1(`select value from settings where key = 'staff_guest'`))?.value || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; }
+}
+async function setGuests(id, sections) {
+  const g = await guestChoices();
+  const list = [...new Set((sections || []).filter((x) => ROSTER_SECTIONS[x]))];
+  if (list.length) g[id] = list; else delete g[id];
+  await q(`insert into settings(key, value) values ('staff_guest', $1) on conflict (key) do update set value = excluded.value`, [JSON.stringify(g)]);
+}
+const guestIdsOf = (g, section) => Object.entries(g).filter(([, l]) => Array.isArray(l) && l.includes(section)).map(([id]) => +id);
 // The group key shown to the app: roster key, or 'admin' / 'ph' for staff not on a duty roster
 const viewSection = (row, g) => (row.section === 'other' ? (g[row.id] === 'admin' ? 'admin' : 'ph') : row.section);
 // Adds section (as above), roster label and no_roster to staff rows; keeps the order but puts the two groups one after the other
@@ -1546,7 +1558,7 @@ async function rosterConfig(section) {
 }
 async function checkRowKey(section, key) {
   if (/^s\d+$/.test(key)) {
-    const s = await q1(`select id from roster_staff where id = $1 and (section = $2 or exists (select 1 from roster_entries e where e.section = $2 and e.row_key = $3))`, [Number(key.slice(1)), section, key]);
+    const s = await q1(`select id from roster_staff where id = $1 and (section = $2 or id = any($4::int[]) or exists (select 1 from roster_entries e where e.section = $2 and e.row_key = $3))`, [Number(key.slice(1)), section, key, guestIdsOf(await guestChoices(), section)]);
     if (!s) fail(400, 'That person is not on this roster');
   } else if (/^x[a-z0-9]{1,12}$/.test(key)) {
     if (!(await rosterConfig(section)).extras.some((x) => x.key === key)) fail(400, 'Unknown roster row');
@@ -1601,10 +1613,14 @@ route('GET', '/roster/:section', async ({ user, params, url }) => {
   const pastDes = Object.fromEntries((await q(`select key, value from settings where key = any($1)`, [usedIds.map((i) => 'staffpast:' + i)]))
     .map((r) => [+r.key.slice(10), JSON.parse(r.value || '{}')[section]]));
   const groups = await staffGroups();
-  const staff = (await q(`select id, designation, name, sort_order, active, foreign_worker, section, joined_date::text as joined_date from roster_staff where section = $1 or id = any($2) order by sort_order, id`, [section, usedIds]))
+  const guests = new Set(guestIdsOf(await guestChoices(), section));
+  const staff = (await q(`select id, designation, name, sort_order, active, foreign_worker, section, joined_date::text as joined_date from roster_staff where section = $1 or id = any($2) or id = any($3::int[]) order by sort_order, id`, [section, usedIds, [...guests]]))
     // someone who joins after this week is not shown on it (unless something was already entered for them)
     .map((s) => (s.section === section ? { ...s, on_week: (s.active && !(s.joined_date > end)) || used.has('s' + s.id) }
-      : { ...s, designation: pastDes[s.id] || s.designation, active: false, moved: true, now_on: sectionName(s.section === 'other' ? viewSection(s, groups) : s.section), on_week: true }));
+      // Administrative / Public health staff also put on this roster: shown after the roster's own staff
+      : s.section === 'other' && guests.has(s.id) ? { ...s, guest: true, group: sectionName(viewSection(s, groups)), sort_order: 100000 + (s.sort_order || 0), on_week: (s.active && !(s.joined_date > end)) || used.has('s' + s.id) }
+      : { ...s, designation: pastDes[s.id] || s.designation, active: false, moved: true, now_on: sectionName(s.section === 'other' ? viewSection(s, groups) : s.section), on_week: true }))
+    .sort((a, b) => (a.guest ? 1 : 0) - (b.guest ? 1 : 0));
   const cells = {};
   const prevCells = {};
   for (const e of all) ((e.d >= start ? cells : prevCells)[e.row_key] ||= {})[e.d] = e.value;
@@ -1614,7 +1630,7 @@ route('GET', '/roster/:section', async ({ user, params, url }) => {
     prev_days: Array.from({ length: 7 }, (_, i) => addDaysISO(prevStart, i)), prev_cells: prevCells,
     config: await rosterConfig(section), staff, cells, can_edit: canEditRoster(user, section),
     // people on the Staff page who are not on any duty roster yet, to pick from
-    pickable: canEditRoster(user, section) ? await q(`select id, name, designation, foreign_worker from roster_staff where active and section = 'other' order by name`) : [],
+    pickable: canEditRoster(user, section) ? (await withGroups(await q(`select id, name, designation, foreign_worker, section from roster_staff where active and section = 'other' and not (id = any($1::int[])) order by name`, [[...guests]]))) : [],
     holidays: (await publicHolidays()).filter((h) => h.date >= start && h.date <= addDaysISO(start, 6)),
   };
 });
@@ -1937,7 +1953,8 @@ route('GET', '/staff', async ({ user }) => {
     from roster_staff s order by s.active desc, case s.section when 'hca' then 1 when 'nurses' then 2 when 'doctors' then 3 else 4 end, s.sort_order, s.name`);
   const tl = new Set(await tempLeaveIds());
   const ch = await fundChoices();
-  return { staff: (await withGroups(staff)).map((x) => ({ ...x, temp_leave: x.employment === 'temporary' && tl.has(x.id), in_fund: inFund(x, ch) })),
+  const gu = await guestChoices();
+  return { staff: (await withGroups(staff)).map((x) => ({ ...x, also_on: x.no_roster ? (gu[x.id] || []).filter((k) => ROSTER_SECTIONS[k]) : [], temp_leave: x.employment === 'temporary' && tl.has(x.id), in_fund: inFund(x, ch) })),
     sections: { ...ROSTER_SECTIONS, ...STAFF_GROUPS },
     can_edit: can(user, 'staff_edit'), can_fund: can(user, 'staff_edit') || can(user, 'stafffund_edit'), ready: hasEmployment, contract_ready: hasContract };
 });
@@ -1981,6 +1998,7 @@ route('POST', '/staff', async ({ user, body }) => {
     [b.section, b.designation, b.name, await nextSort(b.section, b.designation), b.joined, b.foreign, b.active, ...(emp ? [b.employment] : [])])).id;
   if (b.employment === 'temporary' && bool(body.temp_leave)) await setTempLeave(id, true);
   if (b.section === 'other' && b.group === 'admin') await setStaffGroup(id, 'admin');
+  if (b.section === 'other' && Array.isArray(body.also_on)) await setGuests(id, body.also_on);
   if (hasContract) await q(`update roster_staff set contract_start = $2, contract_end = $3 where id = $1`, [id, b.cstart, b.cend]);
   return { id };
 });
@@ -2011,6 +2029,8 @@ route('PUT', '/staff/:id', async ({ user, params, body }) => {
   if (hasContract) await q(`update roster_staff set contract_start = $2, contract_end = $3 where id = $1`, [old.id, b.cstart, b.cend]);
   if (body.temp_leave !== undefined || b.employment !== 'temporary') await setTempLeave(old.id, b.employment === 'temporary' && bool(body.temp_leave));
   if (b.section === 'other' || old.section === 'other') await setStaffGroup(old.id, b.section === 'other' ? b.group : 'ph');
+  if (b.section !== 'other') { if (old.section === 'other') await setGuests(old.id, []); }
+  else if (Array.isArray(body.also_on)) await setGuests(old.id, body.also_on);
   return { ok: true };
 });
 // Staff fund tick on the Staff page
@@ -2027,8 +2047,19 @@ route('POST', '/roster/:section/staff/pick', async ({ user, params, body }) => {
   const s = await q1(`select id, name, designation, section from roster_staff where id = $1 and active`, [intOrNull(body.staff_id)]) ?? fail(404, 'Choose a staff member');
   if (s.section === section) return { ok: true, id: s.id };
   if (s.section !== 'other') fail(400, `${s.name} is on the ${sectionName(s.section)} roster. Change their roster on the Staff page.`);
-  await q(`update roster_staff set section = $2, sort_order = $3 where id = $1`, [s.id, section, intOrNull(body.sort_order) ?? (await nextSort(section, s.designation))]);
+  // they stay in their group (Administrative / Public health) and are also shown on this roster
+  const g = await guestChoices();
+  await setGuests(s.id, [...(g[s.id] || []), section]);
   return { ok: true, id: s.id };
+});
+// Take an Administrative / Public health person off this roster (their boxes already filled are kept)
+route('DELETE', '/roster/:section/staff/:id/guest', async ({ user, params }) => {
+  needRosterEditor(user, params.section);
+  const section = rosterSection(params.section);
+  const id = intOrNull(params.id);
+  const g = await guestChoices();
+  await setGuests(id, (g[id] || []).filter((x) => x !== section));
+  return { ok: true };
 });
 route('GET', '/leave-balance', async ({ user, url }) => {
   needPerm(user, 'leave_view');
