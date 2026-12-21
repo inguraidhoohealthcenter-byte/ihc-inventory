@@ -2335,6 +2335,10 @@ function userForm(u, ctx) {
 // Duty roster
 // ---------------------------------------------------------------------------
 const ROSTERS = { hca: 'Health Care Attendants & Drivers', nurses: 'Nurses', doctors: 'CSO' };
+// Staff not on a duty roster are shown in two groups (chosen on the Staff page)
+const STAFF_GROUPS = { admin: 'Administrative', ph: 'Public health' };
+const noRoster = (sec) => !!STAFF_GROUPS[sec] || sec === 'other';
+const groupOptions = (sel) => Object.entries(STAFF_GROUPS).map(([k, l]) => html`<option value="${k}" ${k === sel ? raw('selected') : ''}>${l}</option>`);
 const ROSTER_CODES = ['M', 'E', 'N', 'F', 'OFF', 'AL', 'SL', 'ONCALL', 'M*', 'E*', 'N*', 'OFF*', 'OFF©', 'OFF®', 'PH'];
 const LEAVE_NAMES = { AL: 'ANNUAL LEAVE', SL: 'SICK LEAVE', 'SL*': 'SICK LEAVE (NO MC)', ML: 'MATERNITY LEAVE', PL: 'PATERNITY LEAVE', FRL: 'FAMILY RESPONSIBILITY LEAVE', SPL: 'SPECIAL LEAVE', NPL: 'NO PAY LEAVE' };
 const DOW = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -3458,14 +3462,14 @@ PAGES.leave = async (view, { query }) => {
     <div class="panel"><div class="panel-body no-print"><form class="filters" id="f">
       <div class="grow search"><label>Search</label>${icon('search')}<input type="search" name="q" id="balQ" value="${query.get('q') || ''}" placeholder="Name or designation" autocomplete="off"></div>
       <div><label>Balance on</label><input type="date" name="date" value="${date}"></div>
-      <div><label>Roster</label><select name="roster"><option value="">All staff</option>${Object.entries(ROSTERS).map(([k, l]) => html`<option value="${k}" ${k === section ? raw('selected') : ''}>${l}</option>`)}<option value="other" ${section === 'other' ? raw('selected') : ''}>Not on a duty roster</option></select></div>
+      <div><label>Roster</label><select name="roster"><option value="">All staff</option>${Object.entries(ROSTERS).map(([k, l]) => html`<option value="${k}" ${k === section ? raw('selected') : ''}>${l}</option>`)}${groupOptions(section)}</select></div>
       <div><button class="btn primary">Show</button></div></form>
       <div class="bal-legend small">${d.types.map((t) => html`<span><b>${t.code}</b> ${t.name}: ${t.unpaid ? 'no allowance, every day is no pay' : `${t.days} days a year`}</span>`)}</div></div>
     <div class="table-wrap"><table class="bal-table"><thead><tr><th>Name</th><th>Joined</th><th>Leave year</th>${d.types.map((t) => html`<th class="num">${t.code}<div class="small muted" style="text-transform:none;letter-spacing:0">${t.name}</div></th>`)}</tr></thead>
-      <tbody>${list.length ? list.map((s) => html`<tr class="clickable" data-id="${s.id}" data-find="${[s.name, s.designation, s.roster].join(' ').toLowerCase()}"><td><strong>${s.name}</strong><div class="small muted">${s.designation}${s.foreign_worker ? html` · <span class="badge">foreign</span>` : ''}${s.section === 'other' ? html` · <span class="badge info">not on a roster</span>` : ''}</div></td>
+      <tbody>${list.length ? list.map((s) => html`<tr class="clickable" data-id="${s.id}" data-find="${[s.name, s.designation, s.roster].join(' ').toLowerCase()}"><td><strong>${s.name}</strong><div class="small muted">${s.designation}${s.foreign_worker ? html` · <span class="badge">foreign</span>` : ''}${s.no_roster ? html` · <span class="badge info">${STAFF_GROUPS[s.section] || 'not on a roster'}</span>` : ''}</div></td>
         <td class="nowrap">${s.joined_date ? fmtDate(s.joined_date) : html`<span class="badge warn">Not set</span>`}</td>
         <td class="small nowrap">${balYear(s.year)}${s.year.contract ? html`<div class="muted">contract period${s.year.ended ? ' · ended' : s.year.not_started ? ' · not started' : ''}</div>` : s.year.calendar ? html`<div class="muted">calendar year</div>` : s.year.not_started ? html`<div class="muted">starts later</div>` : ''}</td>
-        ${d.types.map((t) => cell(s.balance[t.code], t))}</tr>`) : html`<tr><td colspan="${3 + d.types.length}" class="empty">${section === 'other' ? 'No staff here yet. Add them on the Staff page.' : 'No staff found.'}</td></tr>`}</tbody></table></div></div>`.s;
+        ${d.types.map((t) => cell(s.balance[t.code], t))}</tr>`) : html`<tr><td colspan="${3 + d.types.length}" class="empty">${noRoster(section) ? 'No staff here yet. Add them on the Staff page.' : 'No staff found.'}</td></tr>`}</tbody></table></div></div>`.s;
   const f = $('#f', view);
   f.onsubmit = (e) => { e.preventDefault(); location.hash = `#/leave?${new URLSearchParams([...new FormData(f)].filter(([, v]) => v))}`; };
   f.elements.roster.onchange = () => f.requestSubmit();
@@ -3589,13 +3593,14 @@ const serviceYears = (joined) => {
 };
 function staffForm(s, d, preset = {}) {
   const isNew = !s?.id;
-  s = { section: 'other', employment: 'permanent', active: true, ...preset, ...(s || {}) };
+  s = { section: 'ph', employment: 'permanent', active: true, ...preset, ...(s || {}) };
   const des = [...new Set(d.staff.map((x) => x.designation))].sort();
   const origSection = s.section;
   const m = modal(isNew ? 'Add staff member' : `Edit ${s.name}`, html`<form class="form-grid">
     <div><label>Name *</label><input name="name" required maxlength="120" value="${s.name || ''}"></div>
     <div><label>Designation *</label><input name="designation" required maxlength="120" list="stDes" value="${s.designation || ''}" placeholder="e.g. Registered Nurse"><datalist id="stDes">${des.map((x) => html`<option value="${x}">`)}</datalist></div>
-    <div><label>Duty roster</label><select name="section">${Object.entries(d.sections).map(([k, l]) => html`<option value="${k}" ${k === s.section ? raw('selected') : ''}>${l}</option>`)}</select></div>
+    <div><label>Duty roster / group</label><select name="section"><optgroup label="On a duty roster">${Object.entries(d.sections).filter(([k]) => !noRoster(k)).map(([k, l]) => html`<option value="${k}" ${k === s.section ? raw('selected') : ''}>${l}</option>`)}</optgroup>
+      <optgroup label="Not on a duty roster">${Object.entries(d.sections).filter(([k]) => noRoster(k)).map(([k, l]) => html`<option value="${k}" ${k === s.section ? raw('selected') : ''}>${l}</option>`)}</optgroup></select></div>
     <div class="st-move" hidden><label>Moving from</label><input type="date" name="move_from" value="${today()}"><div class="field-hint">Past weeks stay on the old roster and still count for leave.</div></div>
     <div><label>Joined on</label><input type="date" name="joined_date" value="${s.joined_date || ''}"><div class="field-hint">Used for leave years and work anniversaries.</div></div>
     <div class="full"><label>Employment</label><div class="seg-pick">${Object.entries(EMP).map(([k, l]) => html`<label class="check"><input type="radio" name="employment" value="${k}" ${s.employment === k ? raw('checked') : ''}> ${l}</label>`)}</div>
@@ -3618,7 +3623,7 @@ function staffForm(s, d, preset = {}) {
   };
   $$('input[name=employment], input[name=contract_start], input[name=contract_end]', m.el).forEach((x) => x.addEventListener('change', syncContract));
   syncContract();
-  const syncMove = () => { $('.st-move', m.el).hidden = isNew || f.section.value === origSection || origSection === 'other'; };
+  const syncMove = () => { $('.st-move', m.el).hidden = isNew || f.section.value === origSection || noRoster(origSection) || noRoster(f.section.value); };
   f.section.addEventListener('change', syncMove);
   syncMove();
   return new Promise((resolve) => {
@@ -3629,7 +3634,7 @@ function staffForm(s, d, preset = {}) {
         employment: f.employment.value, foreign_worker: f.foreign_worker.value === '1', active: isNew ? true : f.active.checked,
         contract_start: f.contract_start.value, contract_end: f.contract_end.value, temp_leave: f.employment.value === 'temporary' && f.temp_leave.checked };
       if (body.employment === 'contract' && body.contract_end < body.contract_start) throw new Error('The contract end must be after the start');
-      if (!isNew && body.section !== origSection && origSection !== 'other') {
+      if (!isNew && body.section !== origSection && !noRoster(origSection) && !noRoster(body.section)) {
         body.move_from = f.move_from.value || today();
         const ahead = await GET(`/staff/${s.id}/roster-ahead?from=${body.move_from}`);
         if (ahead.boxes) body.clear_old = await confirmBox('Boxes on the old roster',
@@ -3768,7 +3773,7 @@ PAGES.leaveplan = async (view, { query }) => {
       <div class="panel"><div class="panel-body no-print"><div class="filters">
         <div class="grow search"><label>Search</label>${icon('search')}<input type="search" id="plQ" value="${q}" placeholder="Name or designation" autocomplete="off"></div>
         <div><label>Year</label><select id="plY">${[thisYear - 1, thisYear, thisYear + 1, thisYear + 2].map((y) => html`<option ${y === year ? raw('selected') : ''}>${y}</option>`)}</select></div>
-        <div><label>Roster</label><select id="plR"><option value="">All staff</option>${Object.entries(ROSTERS).map(([k, l]) => html`<option value="${k}" ${k === roster ? raw('selected') : ''}>${l}</option>`)}<option value="other" ${roster === 'other' ? raw('selected') : ''}>Not on a duty roster</option></select></div>
+        <div><label>Roster</label><select id="plR"><option value="">All staff</option>${Object.entries(ROSTERS).map(([k, l]) => html`<option value="${k}" ${k === roster ? raw('selected') : ''}>${l}</option>`)}${groupOptions(roster)}</select></div>
         <div><label>Show</label><select id="plS"><option value="open" ${st === 'open' ? raw('selected') : ''}>Requested & approved</option><option value="requested" ${st === 'requested' ? raw('selected') : ''}>Waiting for approval</option><option value="approved" ${st === 'approved' ? raw('selected') : ''}>Approved</option><option value="rejected" ${st === 'rejected' ? raw('selected') : ''}>Rejected</option><option value="all" ${st === 'all' ? raw('selected') : ''}>All</option></select></div>
         <div style="align-self:end"><label class="check"><input type="checkbox" id="plO" ${onlyPlans ? raw('checked') : ''}> Only staff with plans</label></div>
       </div>
@@ -3817,7 +3822,7 @@ PAGES.leaveplan = async (view, { query }) => {
       const stLabel = { open: 'Requested & approved', requested: 'Waiting for approval', approved: 'Approved', rejected: 'Rejected', all: 'All plans' }[st];
       return {
         org: [(S.settings.center_name || '').toUpperCase(), (S.settings.center_address || '').toUpperCase()],
-        title: `LEAVE PLAN ${year}`, period: `${stLabel}${roster ? ' · ' + (ROSTERS[roster] || 'Not on a duty roster') : ''}${q.trim() ? ` · search “${q.trim()}”` : ''} · as of ${fmtDate(today())}`,
+        title: `LEAVE PLAN ${year}`, period: `${stLabel}${roster ? ' · ' + (ROSTERS[roster] || STAFF_GROUPS[roster] || roster) : ''}${q.trim() ? ` · search “${q.trim()}”` : ''} · as of ${fmtDate(today())}`,
         year, today: today(), holidays: (d.holidays || []).map((h) => h.date), groups,
         list: shown.map((p) => { const x = staffById[p.staff_id]; return { staff: x.name, designation: x.designation, roster: x.roster, code: p.code, type: d.types.find((t) => t.code === p.code)?.name || '',
           from: p.date_from, to: p.date_to, days: isoDays(p.date_from, p.date_to), status: p.status, note: p.note, by: p.created_by, decided: p.decided_by }; }),
