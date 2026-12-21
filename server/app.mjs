@@ -825,7 +825,7 @@ route('GET', '/funds/staff', async ({ user, url }) => {
   for (const p of paid) (by[p.staff_id] ||= {})[p.period] = money(p.amount);
   // Only staff ticked for the staff fund (anyone who already paid in this year stays listed)
   const ch = await fundChoices();
-  return { year, staff: staff.filter((s) => inFund(s, ch) || by[s.id]).map((s) => ({ ...s, roster: sectionName(s.section), paid: by[s.id] || {} })), config: await fundConfig() };
+  return { year, staff: (await withGroups(staff.filter((s) => inFund(s, ch) || by[s.id]), { sort: false })).map((s) => ({ ...s, paid: by[s.id] || {} })), config: await fundConfig() };
 });
 route('POST', '/funds/staff', async ({ user, body }) => {
   needPerm(user, 'stafffund_edit');
@@ -875,7 +875,7 @@ route('GET', '/anniversaries', async ({ user }) => {
   const staff = await q(`select id, name, designation, section, to_char(joined_date, 'YYYY-MM-DD') as joined_date
     from roster_staff where active order by name`);
   const photos = new Set((await q(`select key from settings where key like 'staffphoto:%'`)).map((r) => +r.key.slice(PHOTO.length)));
-  return { staff: staff.map((s) => ({ ...s, roster: sectionName(s.section), has_photo: photos.has(s.id) })), can_edit_photos: canStaffPhoto(user) };
+  return { staff: (await withGroups(staff, { sort: false })).map((s) => ({ ...s, has_photo: photos.has(s.id) })), can_edit_photos: canStaffPhoto(user) };
 });
 route('GET', '/staff-photos', async ({ user }) => {
   needPerm(user, 'anniv_view');
@@ -1437,7 +1437,41 @@ route('POST', '/assets/:id/log', async ({ user, body, params }) => {
 // ----- Duty rosters -----
 const ROSTER_SECTIONS = { hca: 'Health Care Attendants & Drivers', nurses: 'Nurses', doctors: 'CSO' };
 // Staff kept only for the leave balance (not on any duty roster) are stored with section 'other'
-const sectionName = (s) => ROSTER_SECTIONS[s] || (s === 'other' ? 'Not on a duty roster' : s);
+// They are shown in two groups, Administrative and Public health. Which group each person is in is kept in
+// settings ('staff_group' = { id: 'admin' }); anyone not listed is Public health. No database change is needed.
+const STAFF_GROUPS = { admin: 'Administrative', ph: 'Public health' };
+const sectionName = (s) => ROSTER_SECTIONS[s] || STAFF_GROUPS[s] || (s === 'other' ? STAFF_GROUPS.ph : s);
+const FIRST_ADMIN = /^(yasmeen abdul gadir|aminath nasha|aishath hidhayaa?)$/i; // chosen by the centre when the groups were added
+async function staffGroups() {
+  const row = await q1(`select value from settings where key = 'staff_group'`);
+  if (row) { try { const v = JSON.parse(row.value || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } }
+  const g = {};
+  for (const r of await q(`select id, name from roster_staff where section = 'other'`)) if (FIRST_ADMIN.test(r.name.trim().replace(/\s+/g, ' '))) g[r.id] = 'admin';
+  await q(`insert into settings(key, value) values ('staff_group', $1) on conflict (key) do nothing`, [JSON.stringify(g)]);
+  return g;
+}
+async function setStaffGroup(id, group) {
+  const g = await staffGroups();
+  if (group === 'admin') g[id] = 'admin'; else delete g[id];
+  await q(`insert into settings(key, value) values ('staff_group', $1) on conflict (key) do update set value = excluded.value`, [JSON.stringify(g)]);
+}
+// The group key shown to the app: roster key, or 'admin' / 'ph' for staff not on a duty roster
+const viewSection = (row, g) => (row.section === 'other' ? (g[row.id] === 'admin' ? 'admin' : 'ph') : row.section);
+// Adds section (as above), roster label and no_roster to staff rows; keeps the order but puts the two groups one after the other
+async function withGroups(rows, { sort = true } = {}) {
+  const g = await staffGroups();
+  const out = rows.map((r) => { const sec = viewSection(r, g); return { ...r, section: sec, roster: sectionName(sec), no_roster: r.section === 'other' }; });
+  if (!sort) return out;
+  // each run of not-on-a-roster staff: Administrative first, then Public health (order inside each kept)
+  const res = [];
+  for (let i = 0; i < out.length;) {
+    if (!out[i].no_roster) { res.push(out[i++]); continue; }
+    const run = [];
+    while (i < out.length && out[i].no_roster) run.push(out[i++]);
+    res.push(...run.filter((r) => r.section === 'admin'), ...run.filter((r) => r.section !== 'admin'));
+  }
+  return res;
+}
 const SIGS = (a, b, c) => [
   { label: 'Prepared By', name: a[0], title: a[1] },
   { label: 'Checked By', name: b[0], title: b[1] },
@@ -1529,12 +1563,11 @@ route('GET', '/roster-leave', async ({ user, url }) => {
   need(user, 'viewer');
   const date = dateOrNull(url.searchParams.get('date')) || todayMV();
   const rows = await q(
-    `select s.section, s.name, s.designation, e.value
+    `select s.id, s.section, s.name, s.designation, e.value
        from roster_entries e join roster_staff s on e.row_key = 's' || s.id
       where e.duty_date = $1 and s.active order by s.section, s.sort_order, s.name`, [date]);
-  const people = rows.map((r) => ({ ...r, code: leaveCode(r.value) }))
-    .filter((r) => ROSTER_LEAVE_TYPES[r.code])
-    .map((r) => ({ roster: sectionName(r.section), section: r.section, name: r.name, designation: r.designation, code: r.code }));
+  const people = (await withGroups(rows.map((r) => ({ ...r, code: leaveCode(r.value) })).filter((r) => ROSTER_LEAVE_TYPES[r.code])))
+    .map((r) => ({ roster: r.roster, section: r.section, name: r.name, designation: r.designation, code: r.code }));
   const counts = {};
   for (const p of people) counts[p.code] = (counts[p.code] || 0) + 1;
   // Staff numbers for the dashboard: everyone active on a roster, and who works a shift that day
@@ -1567,10 +1600,11 @@ route('GET', '/roster/:section', async ({ user, params, url }) => {
   const usedIds = [...used].filter((k) => /^s\d+$/.test(k)).map((k) => +k.slice(1));
   const pastDes = Object.fromEntries((await q(`select key, value from settings where key = any($1)`, [usedIds.map((i) => 'staffpast:' + i)]))
     .map((r) => [+r.key.slice(10), JSON.parse(r.value || '{}')[section]]));
+  const groups = await staffGroups();
   const staff = (await q(`select id, designation, name, sort_order, active, foreign_worker, section, joined_date::text as joined_date from roster_staff where section = $1 or id = any($2) order by sort_order, id`, [section, usedIds]))
     // someone who joins after this week is not shown on it (unless something was already entered for them)
     .map((s) => (s.section === section ? { ...s, on_week: (s.active && !(s.joined_date > end)) || used.has('s' + s.id) }
-      : { ...s, designation: pastDes[s.id] || s.designation, active: false, moved: true, now_on: sectionName(s.section), on_week: true }));
+      : { ...s, designation: pastDes[s.id] || s.designation, active: false, moved: true, now_on: sectionName(s.section === 'other' ? viewSection(s, groups) : s.section), on_week: true }));
   const cells = {};
   const prevCells = {};
   for (const e of all) ((e.d >= start ? cells : prevCells)[e.row_key] ||= {})[e.d] = e.value;
@@ -1903,18 +1937,21 @@ route('GET', '/staff', async ({ user }) => {
     from roster_staff s order by s.active desc, case s.section when 'hca' then 1 when 'nurses' then 2 when 'doctors' then 3 else 4 end, s.sort_order, s.name`);
   const tl = new Set(await tempLeaveIds());
   const ch = await fundChoices();
-  return { staff: staff.map((x) => ({ ...x, roster: sectionName(x.section), temp_leave: x.employment === 'temporary' && tl.has(x.id), in_fund: inFund(x, ch) })), sections: { ...ROSTER_SECTIONS, other: sectionName('other') },
+  return { staff: (await withGroups(staff)).map((x) => ({ ...x, temp_leave: x.employment === 'temporary' && tl.has(x.id), in_fund: inFund(x, ch) })),
+    sections: { ...ROSTER_SECTIONS, ...STAFF_GROUPS },
     can_edit: can(user, 'staff_edit'), can_fund: can(user, 'staff_edit') || can(user, 'stafffund_edit'), ready: hasEmployment, contract_ready: hasContract };
 });
 function staffBody(body) {
-  const section = String(body.section || 'other');
-  if (!ROSTER_SECTIONS[section] && section !== 'other') fail(400, 'Choose a duty roster');
+  const chosen = String(body.section || 'ph');
+  if (!ROSTER_SECTIONS[chosen] && !STAFF_GROUPS[chosen] && chosen !== 'other') fail(400, 'Choose a duty roster or group');
+  const section = ROSTER_SECTIONS[chosen] ? chosen : 'other';
+  const group = chosen === 'admin' ? 'admin' : 'ph';
   const employment = String(body.employment || 'permanent');
   if (!EMPLOYMENT.includes(employment)) fail(400, 'Choose permanent, temporary or contract');
   const cs = dateOrNull(body.contract_start, 'Contract start'), ce = dateOrNull(body.contract_end, 'Contract end');
   if (employment === 'contract' && (!cs || !ce)) fail(400, 'Enter the contract start and end dates');
   if (cs && ce && ce < cs) fail(400, 'The contract end must be after the start');
-  return { section, employment, cstart: employment === 'contract' ? cs : null, cend: employment === 'contract' ? ce : null, designation: reqStr(body.designation, 'Designation', 120), name: reqStr(body.name, 'Name', 120),
+  return { section, group, employment, cstart: employment === 'contract' ? cs : null, cend: employment === 'contract' ? ce : null, designation: reqStr(body.designation, 'Designation', 120), name: reqStr(body.name, 'Name', 120),
     foreign: bool(body.foreign_worker), joined: dateOrNull(body.joined_date, 'Joined date'), active: body.active === undefined ? true : bool(body.active) };
 }
 async function needEmployment(b) {
@@ -1943,6 +1980,7 @@ route('POST', '/staff', async ({ user, body }) => {
     values ($1,$2,$3,$4,$5,$6,$7${emp ? ',$8' : ''}) returning id`,
     [b.section, b.designation, b.name, await nextSort(b.section, b.designation), b.joined, b.foreign, b.active, ...(emp ? [b.employment] : [])])).id;
   if (b.employment === 'temporary' && bool(body.temp_leave)) await setTempLeave(id, true);
+  if (b.section === 'other' && b.group === 'admin') await setStaffGroup(id, 'admin');
   if (hasContract) await q(`update roster_staff set contract_start = $2, contract_end = $3 where id = $1`, [id, b.cstart, b.cend]);
   return { id };
 });
@@ -1972,6 +2010,7 @@ route('PUT', '/staff/:id', async ({ user, params, body }) => {
   await contractCols();
   if (hasContract) await q(`update roster_staff set contract_start = $2, contract_end = $3 where id = $1`, [old.id, b.cstart, b.cend]);
   if (body.temp_leave !== undefined || b.employment !== 'temporary') await setTempLeave(old.id, b.employment === 'temporary' && bool(body.temp_leave));
+  if (b.section === 'other' || old.section === 'other') await setStaffGroup(old.id, b.section === 'other' ? b.group : 'ph');
   return { ok: true };
 });
 // Staff fund tick on the Staff page
@@ -2001,7 +2040,7 @@ route('GET', '/leave-balance', async ({ user, url }) => {
   const entries = staff.length ? await leaveRows(staff, addDaysISO(date, -367), addDaysISO(date, 367)) : {};
   const adjs = staff.length ? await leaveAdjustments(staff) : {};
   const hols = await holidayMap();
-  const out = staff.map((s) => { const r = leaveFor(s, date, types, entries[s.id], adjs[s.id], hols); return { ...s, roster: sectionName(s.section), year: r.year, balance: r.balance }; });
+  const out = (await withGroups(staff)).map((s) => { const r = leaveFor(s, date, types, entries[s.id], adjs[s.id], hols); return { ...s, year: r.year, balance: r.balance }; });
   return { date, types, staff: out, can_edit: can(user, 'leave_edit') };
 });
 route('GET', '/leave-balance/:id', async ({ user, params, url }) => {
@@ -2011,7 +2050,7 @@ route('GET', '/leave-balance/:id', async ({ user, params, url }) => {
   const types = await leaveEntitlements();
   const entries = await leaveRows([s], addDaysISO(date, -367), addDaysISO(date, 367));
   const adjs = await leaveAdjustments([s]);
-  return { ...s, roster: sectionName(s.section), other: s.section === 'other', types, ...leaveFor(s, date, types, entries[s.id], adjs[s.id], await holidayMap()) };
+  return { ...(await withGroups([s]))[0], other: s.section === 'other', types, ...leaveFor(s, date, types, entries[s.id], adjs[s.id], await holidayMap()) };
 });
 // Manual adjustment: body { date, as_of, left: { AL: 12, ... }, note }. A blank figure removes that type's adjustment.
 route('PUT', '/leave-balance/:id/adjust', async ({ user, params, body }) => {
@@ -2134,7 +2173,7 @@ route('GET', '/leave-plans', async ({ user, url }) => {
       p.created_at, c.full_name as created_by, p.decided_at, d.full_name as decided_by
     from leave_plans p left join users c on c.id = p.created_by left join users d on d.id = p.decided_by
     where p.date_to >= $1 and p.date_from <= $2 order by p.date_from, p.id`, [from, to]);
-  return { year, staff: staff.map((x) => ({ ...x, roster: sectionName(x.section) })), plans, types: await leaveEntitlements(),
+  return { year, staff: await withGroups(staff), plans, types: await leaveEntitlements(),
     holidays: (await publicHolidays()).filter((h) => h.date >= from && h.date <= to), can_edit: can(user, 'leaveplan_edit'), can_approve: can(user, 'leaveplan_approve') };
 });
 async function planBody(body) {
