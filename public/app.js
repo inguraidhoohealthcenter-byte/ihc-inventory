@@ -3036,7 +3036,8 @@ function ruleFillGroup(d, g, ps, rule, fills, gaps, weekNo) {
 // and nobody who joins after this week is used.
 function autoFillJoined(d) {
   const end = d.days[6];
-  const staff = d.staff.filter((s) => !(s.joined_date > end));
+  // Administrative / Public health staff also put on this roster are filled by hand, not by Auto-fill
+  const staff = d.staff.filter((s) => !(s.joined_date > end) && !s.guest);
   const cells = { ...d.cells };
   const pre = new Set();
   for (const s of staff) {
@@ -3601,6 +3602,8 @@ function staffForm(s, d, preset = {}) {
     <div><label>Designation *</label><input name="designation" required maxlength="120" list="stDes" value="${s.designation || ''}" placeholder="e.g. Registered Nurse"><datalist id="stDes">${des.map((x) => html`<option value="${x}">`)}</datalist></div>
     <div><label>Duty roster / group</label><select name="section"><optgroup label="On a duty roster">${Object.entries(d.sections).filter(([k]) => !noRoster(k)).map(([k, l]) => html`<option value="${k}" ${k === s.section ? raw('selected') : ''}>${l}</option>`)}</optgroup>
       <optgroup label="Not on a duty roster">${Object.entries(d.sections).filter(([k]) => noRoster(k)).map(([k, l]) => html`<option value="${k}" ${k === s.section ? raw('selected') : ''}>${l}</option>`)}</optgroup></select></div>
+    <div class="full st-also" hidden><label>Also on duty roster</label><div class="seg-pick">${Object.entries(ROSTERS).map(([k, l]) => html`<label class="check"><input type="checkbox" data-also="${k}" ${(s.also_on || []).includes(k) ? raw('checked') : ''}> ${l}</label>`)}</div>
+      <div class="field-hint">Tick to put them on a duty roster as well. They stay in their group; shifts on that roster are filled by hand and leave there counts in Leave balance.</div></div>
     <div class="st-move" hidden><label>Moving from</label><input type="date" name="move_from" value="${today()}"><div class="field-hint">Past weeks stay on the old roster and still count for leave.</div></div>
     <div><label>Joined on</label><input type="date" name="joined_date" value="${s.joined_date || ''}"><div class="field-hint">Used for leave years and work anniversaries.</div></div>
     <div class="full"><label>Employment</label><div class="seg-pick">${Object.entries(EMP).map(([k, l]) => html`<label class="check"><input type="radio" name="employment" value="${k}" ${s.employment === k ? raw('checked') : ''}> ${l}</label>`)}</div>
@@ -3623,7 +3626,7 @@ function staffForm(s, d, preset = {}) {
   };
   $$('input[name=employment], input[name=contract_start], input[name=contract_end]', m.el).forEach((x) => x.addEventListener('change', syncContract));
   syncContract();
-  const syncMove = () => { $('.st-move', m.el).hidden = isNew || f.section.value === origSection || noRoster(origSection) || noRoster(f.section.value); };
+  const syncMove = () => { $('.st-move', m.el).hidden = isNew || f.section.value === origSection || noRoster(origSection) || noRoster(f.section.value); $('.st-also', m.el).hidden = !noRoster(f.section.value); };
   f.section.addEventListener('change', syncMove);
   syncMove();
   return new Promise((resolve) => {
@@ -3632,7 +3635,8 @@ function staffForm(s, d, preset = {}) {
       if (!f.reportValidity()) return;
       const body = { name: f.name.value, designation: f.designation.value, section: f.section.value, joined_date: f.joined_date.value,
         employment: f.employment.value, foreign_worker: f.foreign_worker.value === '1', active: isNew ? true : f.active.checked,
-        contract_start: f.contract_start.value, contract_end: f.contract_end.value, temp_leave: f.employment.value === 'temporary' && f.temp_leave.checked };
+        contract_start: f.contract_start.value, contract_end: f.contract_end.value, temp_leave: f.employment.value === 'temporary' && f.temp_leave.checked,
+        also_on: noRoster(f.section.value) ? $$('[data-also]', m.el).filter((x) => x.checked).map((x) => x.dataset.also) : [] };
       if (body.employment === 'contract' && body.contract_end < body.contract_start) throw new Error('The contract end must be after the start');
       if (!isNew && body.section !== origSection && !noRoster(origSection) && !noRoster(body.section)) {
         body.move_from = f.move_from.value || today();
@@ -3674,7 +3678,7 @@ PAGES.staff = async (view, { query }) => {
       </div></div>
       <div class="table-wrap"><table class="staff-list"><thead><tr><th>Name</th><th>Duty roster</th><th>Type</th><th>Joined</th><th>Service</th><th class="st-fund-h">Staff fund</th><th></th></tr></thead><tbody>
       ${list.length ? list.map((s) => html`<tr class="${d.can_edit ? 'clickable' : ''} ${s.active ? '' : 'st-left'}" data-id="${s.id}"><td><b>${s.name}</b><div class="muted small">${s.designation}</div></td>
-        <td>${s.roster}</td><td>${staffTypeBadges(s)}</td><td>${s.joined_date ? fmtDate(s.joined_date) : html`<span class="muted">—</span>`}</td><td>${serviceYears(s.joined_date)}</td>
+        <td>${s.roster}${s.also_on?.length ? html`<div class="small muted">also on ${s.also_on.map((k) => ROSTERS[k]).join(', ')}</div>` : ''}</td><td>${staffTypeBadges(s)}</td><td>${s.joined_date ? fmtDate(s.joined_date) : html`<span class="muted">—</span>`}</td><td>${serviceYears(s.joined_date)}</td>
         <td class="st-fund"><label class="check" title="In the staff fund"><input type="checkbox" data-fund="${s.id}" ${s.in_fund ? raw('checked') : ''} ${d.can_fund ? '' : raw('disabled')} aria-label="${s.name} in the staff fund"></label></td>
         <td>${s.active ? '' : html`<span class="badge">Left</span>`}</td></tr>`) : html`<tr><td colspan="7" class="empty">No staff match.</td></tr>`}
       </tbody></table></div><div class="panel-foot muted small">${list.length} shown</div></div>`.s;
@@ -3859,7 +3863,8 @@ function otherStaffForm(s) {
 }
 
 function rosterStaffModal(section, d0) {
-  const d = { ...d0, staff: d0.staff.filter((s) => !s.moved) };
+  const d = { ...d0, staff: d0.staff.filter((s) => !s.moved && !s.guest) };
+  const guests = d0.staff.filter((s) => s.guest);
   const des = [...new Set(d.staff.map((s) => s.designation))];
   const row = (s) => html`<tr data-id="${s.id || ''}">
     <td><input name="designation" list="rdes" value="${s.designation || ''}" required></td>
@@ -3873,16 +3878,23 @@ function rosterStaffModal(section, d0) {
     <datalist id="rdes">${des.map((x) => html`<option value="${x}">`)}${['Health Care Attendants', 'Drivers', 'Clinical Nurse', 'Registered Nurses', 'Enrolled Nurse', 'Medical Officer', 'General Practitioner'].filter((x) => !des.includes(x)).map((x) => html`<option value="${x}">`)}</datalist>
     <div class="table-wrap"><table class="staff-edit"><thead><tr><th>Designation</th><th>Name</th><th>Order</th><th>Worker</th><th></th><th></th></tr></thead>
     <tbody>${d.staff.map(row)}</tbody></table></div>
+    ${guests.length ? html`<div class="roster-pick"><h3>${icon('users')} Also on this roster</h3><p class="small muted">Administrative / Public health staff working shifts here. They stay in their group; boxes already filled are kept if you take them off.</p>
+      <table class="no-cards"><tbody>${guests.map((g) => html`<tr><td><b>${g.name}</b> <span class="muted small">${g.designation} · ${g.group}</span></td><td style="text-align:right"><button class="btn small" data-unguest="${g.id}">Take off this roster</button></td></tr>`)}</tbody></table></div>` : ''}
     <div class="roster-pick"><h3>${icon('user-plus')} Add to this roster</h3>
-      ${d.pickable?.length ? html`<div class="roster-pick-row"><select id="rpPick"><option value="">— Choose from the staff list —</option>${d.pickable.map((p) => html`<option value="${p.id}">${p.name} — ${p.designation}${p.foreign_worker ? ' (foreign)' : ''}</option>`)}</select>
-        <input id="rpOrder" type="number" placeholder="Order (auto)" style="width:130px"><button class="btn primary" id="rpAdd">Add</button></div>`
+      ${d.pickable?.length ? html`<div class="roster-pick-row"><select id="rpPick"><option value="">— Choose from the staff list —</option>${d.pickable.map((p) => html`<option value="${p.id}">${p.name} — ${p.designation} (${p.roster})${p.foreign_worker ? ' · foreign' : ''}</option>`)}</select>
+        <button class="btn primary" id="rpAdd">Add</button></div>`
         : html`<p class="small muted">Everyone on the staff list is already on a roster.</p>`}
-      <p class="small muted">The list shows staff not on any duty roster. ${can('staff_edit') ? html`New person? <a href="#" id="rpNew">Add them to the staff list</a>.` : 'New people are added on the Staff page.'}</p></div>`,
+      <p class="small muted">The list shows Administrative and Public health staff. They stay in their group and are added at the bottom of this roster. ${can('staff_edit') ? html`New person? <a href="#" id="rpNew">Add them to the staff list</a>.` : 'New people are added on the Staff page.'}</p></div>`,
   { wide: true, foot: html`<button class="btn primary" data-a="done">Done</button>` });
   $('#rpAdd', m.el)?.addEventListener('click', (e) => busy(e.target, async () => {
     const id = $('#rpPick', m.el).value; if (!id) throw new Error('Choose a staff member');
-    await POST(`/roster/${section}/staff/pick`, { staff_id: +id, sort_order: $('#rpOrder', m.el).value });
+    await POST(`/roster/${section}/staff/pick`, { staff_id: +id });
     toast(`${$('#rpPick', m.el).selectedOptions[0].textContent.split(' — ')[0]} added to the roster`, 'ok'); m.close(); route();
+  }));
+  $$('[data-unguest]', m.el).forEach((b) => b.onclick = (e) => busy(e.target, async () => {
+    const g = guests.find((x) => x.id === +b.dataset.unguest);
+    if (!(await confirmBox('Take off this roster', `Take ${g.name} off the ${ROSTERS[section]} roster? Boxes already filled for them stay. They stay in ${g.group}.`, 'Take off'))) return;
+    await api('DELETE', `/roster/${section}/staff/${g.id}/guest`); toast(`${g.name} taken off this roster`, 'ok'); m.close(); route();
   }));
   $('#rpNew', m.el)?.addEventListener('click', async (e) => {
     e.preventDefault();
