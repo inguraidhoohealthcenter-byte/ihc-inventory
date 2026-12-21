@@ -1087,3 +1087,4 @@ tr[hidden] { display: none !important; }
 .staff-list td.st-fund label.check { justify-content: center; padding: 6px; cursor: pointer; }
 .staff-list td.st-fund input { width: 20px; height: 20px; }
 @media (max-width: 760px) { table.cardify.staff-list td.st-fund { width: auto; text-align: right; } table.cardify.staff-list td.st-fund label.check { display: inline-flex; padding: 2px 0; } }
+table.fin-glrep th.c { text-align: center; border-bottom: 1px solid var(--line); }
