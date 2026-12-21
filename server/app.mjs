@@ -359,6 +359,12 @@ route('POST', '/setup', async ({ body }) => {
   return { token };
 });
 
+// Keep-alive: a daily scheduled job (.github/workflows/keepalive.yml) calls this so the database sees activity
+// even when nobody uses the app for a week (Supabase Free plan pauses idle projects). No login, no data returned.
+route('GET', '/ping', async () => {
+  await q1(`select count(*)::int as n from items`);
+  return { ok: true, at: new Date().toISOString() };
+});
 route('POST', '/login', async ({ body }) => {
   const username = String(body.username || '').trim().toLowerCase();
   const password = String(body.password || '');
