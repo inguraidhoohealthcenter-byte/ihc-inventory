@@ -4152,19 +4152,31 @@ function saveBlob(blob, name) {
 
 PAGES.pv = async (view, ctx = {}) => {
   if (!can('pv')) throw new Error('You do not have access to payment vouchers');
-  const [lib, cfg0, hist0] = await Promise.all([loadPv(), GET('/pv/config'), GET('/pv/history').catch(() => null)]);
+  const [lib, cfg0, hist0, sf] = await Promise.all([loadPv(), GET('/pv/config'), GET('/pv/history').catch(() => null), import('./sf-voucher.js')]);
   let cfg = cfg0;
   let hist = hist0, histQ = '', histAll = false;
   const yearOf = (iso) => +(iso || today()).slice(0, 4);
   // Budget vouchers have their own number series (B-PV/1622/2027/0001); other types use PV/1622/…
   const isBudgetPv = (t) => /^budget$/i.test(String(t || '').trim());
-  const latestOf = (t) => (isBudgetPv(t) ? cfg.latest_budget : cfg.latest) || '';
-  const nextNo = (t, date) => lib.nextPvNo(latestOf(t), yearOf(date), isBudgetPv(t) ? 'B-' : '');
+  // Staff fund vouchers have their own numbers (P2026/01, P2026/02 …) and their own simple form
+  const isStaff = (t) => /^staff fund$/i.test(String(t || '').trim());
+  const latestOf = (t) => (isBudgetPv(t) ? cfg.latest_budget : isStaff(t) ? cfg.latest_staff : cfg.latest) || '';
+  const nextNo = (t, date) => (isStaff(t) && !latestOf(t) ? `P${yearOf(date)}/01` : lib.nextPvNo(latestOf(t), yearOf(date), isBudgetPv(t) ? 'B-' : ''));
+  const sfFresh = () => ({ kind: 'materials', event: { name: '', date: '', place: '' }, items: [{ desc: '', qty: '', unit: '', amount: '' }],
+    sigs: [{ label: 'Prepared by', name: S.user.full_name || '', designation: S.user.designation || '' }, { label: 'Approved by', name: '', designation: '' }, { label: 'Received by', name: '', designation: '' }] });
+  // the staff fund form keeps one line (no GL code) with the total, so the staff fund and PV history work as before
+  const sfSync = (x) => { x.sf ||= sfFresh(); x.lines = [{ gl: '', amount: sf.sfTotal(x.sf.items, x.sf.kind) || '' }]; x.invoices = []; x.rate = 1; x.currency = 'MVR'; };
+  const sfModel = (x) => { const total = sf.sfTotal(x.sf.items, x.sf.kind); return { org: [S.settings.center_name || 'Inguraidhoo Health Center', S.settings.center_address || 'R. Inguraidhoo, Maldives'], no: x.pvNo, date: x.date, paidTo: x.vendor, kind: x.sf.kind, purpose: x.note,
+    event: x.sf.event, items: x.sf.items, total, words: lib.amountWords(total), sigs: x.sf.sigs }; };
+  const sfXlsx = (x) => { const md = sfModel(x), mat = md.kind === 'materials', ls = sf.sfLines(md.items, md.kind);
+    downloadXLSX(pvFile(x, 'xlsx'), mat ? ['Item', 'Qty', 'Unit price', 'Amount (MVR)'] : ['Expense', 'Amount (MVR)'], ls.map((it) => (mat ? [it.desc, it.qty === '' ? '' : Number(it.qty), it.unit === '' ? '' : Number(it.unit), it.amount] : [it.desc, it.amount])),
+      { title: `Staff fund payment voucher ${md.no}`, period: [fmtDate(md.date), `Paid to ${md.paidTo}`, sf.KIND[md.kind], md.purpose, mat ? '' : [md.event.name, md.event.date ? fmtDate(md.event.date) : '', md.event.place].filter(Boolean).join(', ')].filter(Boolean).join(' · '), sheet: 'Voucher', totals: ['Amount (MVR)'] }); };
   const fresh = () => ({ type: 'Budget', account: '', agency: S.settings.center_name ? `R. ${S.settings.center_name.replace(/^R\.\s*/, '')}` : 'R. Inguraidhoo Health Center',
     date: today(), pvNo: nextNo('Budget', today()), pvAuto: true, vendor: '', note: '', comments: '', commentsSame: true, currency: 'MVR', rate: 1,
     invoices: [{ no: '', date: today(), total: '' }], lines: [{ gl: '', amount: '' }], signatories: cfg.signatories.map((g) => ({ ...g })), sigDate: '', savedNo: '' });
   let v = lsGet(PV_DRAFT, null);
   if (!v || !Array.isArray(v.lines)) v = fresh();
+  if (isStaff(v.type)) sfSync(v);
   if (v.pvAuto) v.pvNo = nextNo(v.type, v.date);
   const saveDraft = () => lsSet(PV_DRAFT, v);
   const glOptions = (sel) => html`<option value="">Choose GL code…</option>${cfg.gl_codes.map((g) => html`<option ${g === sel ? raw('selected') : ''}>${g}</option>`)}${sel && !cfg.gl_codes.includes(sel) ? html`<option selected>${sel}</option>` : ''}<option value="__add">+ Add new GL code…</option>`;
@@ -4177,7 +4189,36 @@ PAGES.pv = async (view, ctx = {}) => {
         <div class="spacer"></div>
         <div class="btn-row"><button class="btn" id="pvNew">${icon('plus')} New voucher</button><button class="btn" id="pvCfg">${icon('settings')} PV settings &amp; GL codes</button></div></div>
       <div class="pv-layout">
-        <div class="pv-form">
+        ${isStaff(v.type) ? html`<div class="pv-form">
+          <div class="panel"><div class="panel-head"><h2>${icon('piggy-bank')} Staff fund payment</h2><span class="spacer"></span><span class="small muted">Staff fund vouchers use their own form</span></div><div class="panel-body form-grid">
+            <div><label>Type</label><select data-f="type">${lib.PV_TYPES.map((x) => html`<option ${x === v.type ? raw('selected') : ''}>${x}</option>`)}</select><div class="field-hint" id="pvFund"></div></div>
+            <div><label>Voucher number</label><input data-f="pvNo" value="${v.pvNo}" maxlength="60">
+              <div class="field-hint" id="pvNoHint">${v.pvAuto ? html`Next after the latest (${latestOf(v.type) || 'none yet'})` : html`Typed by hand · <a href="#" id="pvAuto">use next number</a>`}</div></div>
+            <div><label>Date</label><input type="date" data-f="date" value="${v.date}"></div>
+            <div class="full"><label>Paid to *</label><input data-f="vendor" value="${v.vendor}" list="pvVendors" maxlength="80" placeholder="e.g. shop or staff member">
+              <datalist id="pvVendors">${(S.meta?.suppliers || []).map((x) => html`<option value="${x.name}">`)}</datalist></div>
+            <div class="full"><label>Payment for</label><div class="seg-pick">${Object.entries(sf.KIND).map(([k, l]) => html`<label class="check"><input type="radio" name="sfKind" data-sf="kind" value="${k}" ${v.sf.kind === k ? raw('checked') : ''}> ${l}</label>`)}</div></div>
+            <div class="full"><label>Purpose</label><input data-f="note" value="${v.note}" maxlength="200" placeholder="${v.sf.kind === 'event' ? 'e.g. Staff get-together' : 'e.g. Tea and snacks for the staff room'}"></div>
+            ${v.sf.kind === 'event' ? html`<div><label>Event name *</label><input data-sfe="name" value="${v.sf.event.name}" maxlength="120" placeholder="e.g. Year-end staff party"></div>
+              <div><label>Event date</label><input type="date" data-sfe="date" value="${v.sf.event.date}"></div>
+              <div><label>Place</label><input data-sfe="place" value="${v.sf.event.place}" maxlength="120" placeholder="e.g. Health centre hall"></div>` : ''}
+          </div></div>
+          <div class="panel"><div class="panel-head"><h2>${icon('list')} ${v.sf.kind === 'event' ? 'Event expenses' : 'Materials'}</h2></div>
+            <div class="table-wrap"><table class="lines sf-items"><thead><tr><th>${v.sf.kind === 'event' ? 'Expense' : 'Item'}</th>${v.sf.kind === 'materials' ? html`<th class="num">Qty</th><th class="num">Unit price</th>` : ''}<th class="num">Amount (MVR)</th><th></th></tr></thead><tbody>
+              ${v.sf.items.map((it, i) => html`<tr><td><input data-sfi="${i}" data-k="desc" value="${it.desc}" maxlength="150" placeholder="${v.sf.kind === 'event' ? 'e.g. Food and drinks' : 'e.g. Sugar 1kg'}"></td>
+                ${v.sf.kind === 'materials' ? html`<td><input type="number" step="any" min="0" data-sfi="${i}" data-k="qty" value="${it.qty}" style="text-align:right;max-width:90px"></td><td><input type="number" step="0.01" min="0" data-sfi="${i}" data-k="unit" value="${it.unit}" style="text-align:right;max-width:120px"></td>
+                  <td class="num" data-sfamt="${i}">${money(sf.sfLines([it], 'materials')[0]?.amount || 0)}</td>`
+                : html`<td><input type="number" step="0.01" min="0" data-sfi="${i}" data-k="amount" value="${it.amount}" style="text-align:right"></td>`}
+                <td>${v.sf.items.length > 1 ? html`<button type="button" class="del" data-sfdel="${i}" aria-label="Remove line">${icon('trash-2')}</button>` : ''}</td></tr>`)}
+            </tbody><tfoot><tr><td colspan="${v.sf.kind === 'materials' ? 5 : 3}"><button type="button" class="btn small" id="sfAdd">${icon('plus')} Add ${v.sf.kind === 'event' ? 'expense' : 'item'}</button></td></tr></tfoot></table></div>
+            <div class="panel-body pv-total">
+              <div><span class="muted small">Total</span><strong>MVR ${money(tt.mvr)}</strong></div>
+              <div class="pv-words">${lib.amountWords(tt.mvr)}</div>
+            </div></div>
+          <div class="panel"><div class="panel-head"><h2>${icon('pen-line')} Signatures</h2></div><div class="panel-body">
+            ${v.sf.sigs.map((g, i) => html`<div class="pv-sig"><strong>${g.label}</strong><input data-sfs="${i}" data-k="name" value="${g.name}" placeholder="Name" maxlength="80"><input data-sfs="${i}" data-k="designation" value="${g.designation}" placeholder="Designation" maxlength="100"></div>`)}
+          </div></div>
+        </div>` : html`<div class="pv-form">
           <div class="panel"><div class="panel-head"><h2>${icon('receipt')} Voucher</h2></div><div class="panel-body form-grid">
             <div><label>Type</label><select data-f="type">${lib.PV_TYPES.map((x) => html`<option ${x === v.type ? raw('selected') : ''}>${x}</option>`)}</select><div class="field-hint" id="pvFund"></div></div>
             <div><label>PV number</label><input data-f="pvNo" value="${v.pvNo}" maxlength="60">
@@ -4217,8 +4258,7 @@ PAGES.pv = async (view, ctx = {}) => {
             ${v.signatories.map((g, i) => html`<div class="pv-sig"><strong>${g.label}</strong><input data-sig="${i}" data-k="name" value="${g.name}" placeholder="Name" maxlength="80"><input data-sig="${i}" data-k="designation" value="${g.designation}" placeholder="Designation" maxlength="100"></div>`)}
             <div style="max-width:220px;margin-top:10px"><label>Signature date</label><input type="date" data-f="sigDate" value="${v.sigDate || v.date}"></div>
           </div></div>
-        </div>
-
+        </div>`}
         <div class="pv-side">
           <div class="panel pv-actions"><div class="panel-body">
             <div class="pv-big"><span class="muted small">${v.pvNo}</span><strong>MVR ${money(tt.mvr)}</strong><span class="small muted">${v.vendor || 'No vendor yet'}</span></div>
@@ -4296,11 +4336,18 @@ PAGES.pv = async (view, ctx = {}) => {
       foot: html`${S.user.is_admin ? html`<button class="btn danger" data-a="del" style="margin-right:auto">${icon('trash-2')} Delete</button>` : ''}
         <button class="btn" data-a="copy">${icon('copy')} Copy as new</button><button class="btn" data-a="edit">${icon('pencil')} Open to edit</button>
         <button class="btn" data-a="xls">${icon('file-spreadsheet')} Excel</button><button class="btn" data-a="pdf">${icon('file-down')} PDF</button><button class="btn primary" data-a="print">${icon('printer')} Print</button>` });
+    if (isStaff(sv.type) && sv.sf) {
+      $('#pvViewPrev', m.el).innerHTML = `<style>${sf.SF_CSS}</style>${sf.sfHtml(sfModel(sv))}`;
+      $('[data-a=print]', m.el).onclick = () => sf.sfPrint(sfModel(sv));
+      $('[data-a=pdf]', m.el).onclick = (e) => busy(e.currentTarget, async () => saveBlob(await sf.sfPdf(sfModel(sv)), pvFile(sv, 'pdf')));
+      $('[data-a=xls]', m.el).onclick = () => sfXlsx(sv);
+    } else {
     await lib.loadPvFonts();
     const cv = lib.pvCanvas(sv, 1.6); cv.style.width = '100%'; cv.style.height = 'auto'; $('#pvViewPrev', m.el)?.appendChild(cv);
     $('[data-a=print]', m.el).onclick = (e) => busy(e.currentTarget, () => lib.pvPrint(sv));
     $('[data-a=pdf]', m.el).onclick = (e) => busy(e.currentTarget, async () => saveBlob(await lib.pvPdf(sv), pvFile(sv, 'pdf')));
     $('[data-a=xls]', m.el).onclick = () => saveBlob(lib.pvXlsx(sv), pvFile(sv, 'xlsx'));
+    }
     $('[data-a=edit]', m.el).onclick = async () => {
       if (busyForm() && !(await confirmBox('Open saved voucher', 'The form has a voucher that is not saved yet. Replace it with this saved voucher?', 'Open'))) return;
       m.close(); v = sv; saveDraft(); draw(); window.scrollTo({ top: 0, behavior: 'smooth' }); toast(`${doc.pv_no} opened. Save keeps the changes under the same number.`, 'ok');
@@ -4349,7 +4396,9 @@ PAGES.pv = async (view, ctx = {}) => {
     el.innerHTML = typeof msg === 'string' ? msg : msg.s;
   };
   let prevTimer;
-  const preview = () => { clearTimeout(prevTimer); prevTimer = setTimeout(async () => { await lib.loadPvFonts(); const box = $('#pvPrev', view); if (!box) return; box.innerHTML = ''; const cv = lib.pvCanvas(v, 1.5); cv.style.width = '100%'; cv.style.height = 'auto'; box.appendChild(cv); }, 250); };
+  const preview = () => { clearTimeout(prevTimer); prevTimer = setTimeout(async () => {
+    if (isStaff(v.type)) { const box = $('#pvPrev', view); if (box) box.innerHTML = `<style>${sf.SF_CSS}</style>${sf.sfHtml(sfModel(v))}`; return; }
+    await lib.loadPvFonts(); const box = $('#pvPrev', view); if (!box) return; box.innerHTML = ''; const cv = lib.pvCanvas(v, 1.5); cv.style.width = '100%'; cv.style.height = 'auto'; box.appendChild(cv); }, 250); };
   const soft = () => { saveDraft(); preview(); fundHint(); const tt = lib.pvTotals(v); const big = $('.pv-big strong', view); if (big) big.textContent = 'MVR ' + money(tt.mvr); const tot = $('.pv-total strong', view); if (tot) tot.textContent = 'MVR ' + money(tt.mvr); const w = $('.pv-words', view); if (w) w.textContent = lib.amountWords(tt.mvr); };
   const addGl = () => new Promise((resolve) => {
     const m = modal('Add GL code', html`<form class="form-grid"><div class="full"><label>New GL code</label><input name="gl" inputmode="numeric" pattern="[0-9]{3,12}" required placeholder="e.g. 222010"></div></form>`,
@@ -4371,8 +4420,17 @@ PAGES.pv = async (view, ctx = {}) => {
         v[k] = k === 'rate' ? (el.value === '' ? 1 : Number(el.value)) : el.value;
         if (k === 'note' && v.commentsSame) v.comments = v.note;
         if (k === 'pvNo') v.pvAuto = false;
-        if (k === 'type' && v.pvAuto) { v.pvNo = nextNo(v.type, v.date); const p = $('[data-f=pvNo]', view); if (p) p.value = v.pvNo; const hnt = $('#pvNoHint', view); if (hnt) hnt.textContent = `Next after the latest (${latestOf(v.type) || 'none yet'})`; }
-        if (k === 'date' && v.pvAuto) { v.pvNo = nextNo(v.type, v.date); const p = $('[data-f=pvNo]', view); if (p) p.value = v.pvNo; }
+        if (k === 'type') {
+          const wasStaff = !!$('.sf-items', view);
+          if (v.pvAuto) v.pvNo = nextNo(v.type, v.date);
+          if (isStaff(v.type) !== wasStaff) { // the staff fund has its own form: switch the whole form
+            if (isStaff(v.type)) sfSync(v); else { v.lines = [{ gl: '', amount: '' }]; v.invoices = [{ no: '', date: v.date, total: '' }]; }
+            saveDraft(); draw(); return;
+          }
+          if (v.pvAuto) { const p = $('[data-f=pvNo]', view); if (p) p.value = v.pvNo; const hnt = $('#pvNoHint', view); if (hnt) hnt.textContent = `Next after the latest (${latestOf(v.type) || 'none yet'})`; }
+        }
+        if (k === 'pvNo' || k === 'type') { const lab = $('.pv-big .muted.small', view); if (lab) lab.textContent = v.pvNo; }
+        if (k === 'date' && v.pvAuto) { v.pvNo = nextNo(v.type, v.date); const p = $('[data-f=pvNo]', view); if (p) p.value = v.pvNo; const lab = $('.pv-big .muted.small', view); if (lab) lab.textContent = v.pvNo; }
         if (k === 'sigDate' && v.sigDate === v.date) v.sigDate = '';
         soft();
       });
@@ -4384,14 +4442,33 @@ PAGES.pv = async (view, ctx = {}) => {
       l[el.dataset.k] = el.value; soft();
     }));
     $$('[data-sig]', view).forEach((el) => el.addEventListener('input', () => { v.signatories[+el.dataset.sig][el.dataset.k] = el.value; soft(); }));
-    $('#addInv', view).onclick = () => { v.invoices.push({ no: '', date: v.date, total: '' }); saveDraft(); draw(); };
-    $('#addLine', view).onclick = () => { v.lines.push({ gl: '', amount: '' }); saveDraft(); draw(); };
+    $('#addInv', view)?.addEventListener('click', () => { v.invoices.push({ no: '', date: v.date, total: '' }); saveDraft(); draw(); });
+    $('#addLine', view)?.addEventListener('click', () => { v.lines.push({ gl: '', amount: '' }); saveDraft(); draw(); });
+    // staff fund form
+    $$('[data-sf]', view).forEach((el) => el.addEventListener('change', () => { v.sf[el.dataset.sf] = el.value; sfSync(v); saveDraft(); draw(); }));
+    $$('[data-sfe]', view).forEach((el) => el.addEventListener(el.type === 'date' ? 'change' : 'input', () => { v.sf.event[el.dataset.sfe] = el.value; soft(); }));
+    $$('[data-sfi]', view).forEach((el) => el.addEventListener('input', () => {
+      const i = +el.dataset.sfi; v.sf.items[i][el.dataset.k] = el.value; sfSync(v);
+      const c = $(`[data-sfamt="${i}"]`, view); if (c) c.textContent = money(sf.sfLines([v.sf.items[i]], 'materials')[0]?.amount || 0);
+      soft();
+    }));
+    $$('[data-sfs]', view).forEach((el) => el.addEventListener('input', () => { v.sf.sigs[+el.dataset.sfs][el.dataset.k] = el.value; soft(); }));
+    $('#sfAdd', view)?.addEventListener('click', () => { v.sf.items.push({ desc: '', qty: '', unit: '', amount: '' }); saveDraft(); draw(); });
+    $$('[data-sfdel]', view).forEach((b) => b.onclick = () => { v.sf.items.splice(+b.dataset.sfdel, 1); sfSync(v); saveDraft(); draw(); });
     $$('[data-delinv]', view).forEach((b) => b.onclick = () => { v.invoices.splice(+b.dataset.delinv, 1); saveDraft(); draw(); });
     $$('[data-delline]', view).forEach((b) => b.onclick = () => { v.lines.splice(+b.dataset.delline, 1); saveDraft(); draw(); });
     $('#pvAuto', view)?.addEventListener('click', (e) => { e.preventDefault(); v.pvAuto = true; v.pvNo = nextNo(v.type, v.date); saveDraft(); draw(); });
     $('#pvNew', view).onclick = async () => { if (await confirmBox('New voucher', 'Clear this form and start a new voucher with the next PV number?', 'Start new')) { v = fresh(); saveDraft(); draw(); } };
     $('#pvCfg', view).onclick = () => pvSettings();
     const check = () => {
+      if (isStaff(v.type)) {
+        sfSync(v);
+        if (!v.pvNo.trim()) throw new Error('Enter the voucher number');
+        if (!v.vendor.trim()) throw new Error('Enter who is paid');
+        if (v.sf.kind === 'event' && !v.sf.event.name.trim()) throw new Error('Enter the event name');
+        if (!sf.sfTotal(v.sf.items, v.sf.kind)) throw new Error(`Add at least one ${v.sf.kind === 'event' ? 'expense' : 'item'} with an amount`);
+        return;
+      }
       const tt = lib.pvTotals(v);
       if (!v.pvNo.trim()) throw new Error('Enter the PV number');
       if (!v.vendor.trim()) throw new Error('Enter the vendor');
@@ -4410,17 +4487,19 @@ PAGES.pv = async (view, ctx = {}) => {
       });
     };
     $('#pvSave', view).onclick = (e) => busy(e.currentTarget, async () => { check(); if (await saveHist()) { draw(); toast(`${v.pvNo} saved in PV history`, 'ok'); } });
-    $('#pvPrint', view).onclick = out(() => lib.pvPrint(v));
-    $('#pvXls', view).onclick = out(async () => saveBlob(lib.pvXlsx(v), pvFile(v, 'xlsx')));
-    $('#pvPdf', view).onclick = out(async () => saveBlob(await lib.pvPdf(v), pvFile(v, 'pdf')));
+    $('#pvPrint', view).onclick = out(() => (isStaff(v.type) ? sf.sfPrint(sfModel(v)) : lib.pvPrint(v)));
+    $('#pvXls', view).onclick = out(async () => (isStaff(v.type) ? sfXlsx(v) : saveBlob(lib.pvXlsx(v), pvFile(v, 'xlsx'))));
+    $('#pvPdf', view).onclick = out(async () => saveBlob(isStaff(v.type) ? await sf.sfPdf(sfModel(v)) : await lib.pvPdf(v), pvFile(v, 'pdf')));
   };
   const pvSettings = () => {
     let codes = [...cfg.gl_codes];
     const m = modal('PV settings & GL codes', html`<form class="form-grid" id="pvCfgF">
       <div class="full"><label>Latest PV number used</label><input name="latest" value="${cfg.latest}" maxlength="60" placeholder="e.g. PV/1622/2026/0045">
-        <div class="field-hint">Type the last PV number you issued for Petty cash and other vouchers. New vouchers continue from the next number (for example 0045 → 0046). A new year starts again at 0001.</div></div>
+        <div class="field-hint">Type the last PV number you issued for Petty cash vouchers. New vouchers continue from the next number (for example 0045 → 0046). A new year starts again at 0001.</div></div>
       <div class="full"><label>Latest Budget PV number used</label><input name="latest_budget" value="${cfg.latest_budget || ''}" maxlength="60" placeholder="e.g. B-PV/1622/2027/0001">
         <div class="field-hint">Budget vouchers have their own numbers, starting at B-PV/1622/${new Date().getFullYear()}/0001. Leave empty to start from 0001.</div></div>
+      <div class="full"><label>Latest Staff fund voucher number used</label><input name="latest_staff" value="${cfg.latest_staff || ''}" maxlength="60" placeholder="e.g. P${new Date().getFullYear()}/05">
+        <div class="field-hint">Staff fund vouchers have their own numbers and form, starting at P${new Date().getFullYear()}/01. Leave empty to start from 01.</div></div>
       <div class="full"><label>GL codes</label><div class="pv-codes" id="pvCodes"></div>
         <div style="display:flex;gap:8px;margin-top:8px"><input id="pvNewCode" inputmode="numeric" placeholder="Add GL code, e.g. 222010" style="max-width:240px"><button type="button" class="btn" id="pvAddCode">${icon('plus')} Add</button></div></div>
       <div class="full"><label>Default signatures</label>${cfg.signatories.map((g, i) => html`<div class="pv-sig"><input name="label${i}" value="${g.label}" maxlength="40" style="max-width:150px"><input name="name${i}" value="${g.name}" placeholder="Name" maxlength="80"><input name="des${i}" value="${g.designation}" placeholder="Designation" maxlength="100"></div>`)}</div>
@@ -4434,7 +4513,7 @@ PAGES.pv = async (view, ctx = {}) => {
     $('[data-a=c]', m.el).onclick = m.close;
     $('[data-a=s]', m.el).onclick = (e) => busy(e.target, async () => {
       const f = $('#pvCfgF', m.el);
-      cfg = await PUT('/pv/config', { latest: f.latest.value, latest_budget: f.latest_budget.value, gl_codes: codes, signatories: [0, 1, 2, 3].map((i) => ({ label: f['label' + i].value, name: f['name' + i].value, designation: f['des' + i].value })) });
+      cfg = await PUT('/pv/config', { latest: f.latest.value, latest_budget: f.latest_budget.value, latest_staff: f.latest_staff.value, gl_codes: codes, signatories: [0, 1, 2, 3].map((i) => ({ label: f['label' + i].value, name: f['name' + i].value, designation: f['des' + i].value })) });
       if (v.pvAuto) v.pvNo = nextNo(v.type, v.date);
       m.close(); toast('PV settings saved', 'ok'); saveDraft(); draw();
     });
