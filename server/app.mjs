@@ -500,6 +500,7 @@ async function pvConfig() {
   return {
     latest: typeof c.latest === 'string' ? c.latest : '',
     latest_budget: typeof c.latest_budget === 'string' ? c.latest_budget : '', // Budget vouchers: B-PV/1622/2027/0001 …
+    latest_staff: typeof c.latest_staff === 'string' ? c.latest_staff : '', // Staff fund vouchers: P2026/01 …
     gl_codes: Array.isArray(c.gl_codes) ? c.gl_codes : PV_GL_DEFAULT,
     signatories: Array.isArray(c.signatories) && c.signatories.length === 4 ? c.signatories : PV_SIG_DEFAULT,
   };
@@ -512,7 +513,8 @@ const pvNoClean = (v) => { const s = str(v, 60); if (s && !/^[A-Za-z0-9/._\- ]+$
 const ANY_FIN_PV = ['pv', 'petty_view', 'budget_view', 'stafffund_view', 'fin_report'];
 const pvKey = (s) => { const m = String(s || '').match(/(\d{4})\D+(\d+)\s*$/); return m ? [+m[1], +m[2]] : null; };
 // Budget vouchers (B-PV/…) keep their own latest number
-const pvSeries = (no) => (/^B-/i.test(String(no).trim()) ? 'latest_budget' : 'latest');
+// Staff fund vouchers (P2026/01 …) keep their own latest number too
+const pvSeries = (no) => (/^B-/i.test(String(no).trim()) ? 'latest_budget' : /^P\d{4}\//i.test(String(no).trim()) ? 'latest_staff' : 'latest');
 const pvNewer = (a, b) => { const x = pvKey(a), y = pvKey(b); if (!x || !y) return true; return x[0] > y[0] || (x[0] === y[0] && x[1] > y[1]); };
 route('GET', '/pv/config', async ({ user }) => {
   needPerm(user, ANY_FIN_PV);
@@ -520,10 +522,11 @@ route('GET', '/pv/config', async ({ user }) => {
 });
 route('PUT', '/pv/config', async ({ user, body }) => {
   // Finance users may add GL codes; the rest of the voucher set-up needs voucher access
-  needPerm(user, body.latest !== undefined || body.latest_budget !== undefined || body.signatories !== undefined ? 'pv' : ['pv', 'petty_edit', 'budget_edit', 'stafffund_edit']);
+  needPerm(user, body.latest !== undefined || body.latest_budget !== undefined || body.latest_staff !== undefined || body.signatories !== undefined ? 'pv' : ['pv', 'petty_edit', 'budget_edit', 'stafffund_edit']);
   const c = await pvConfig();
   if (body.latest !== undefined) c.latest = pvNoClean(body.latest);
   if (body.latest_budget !== undefined) c.latest_budget = pvNoClean(body.latest_budget);
+  if (body.latest_staff !== undefined) c.latest_staff = pvNoClean(body.latest_staff);
   if (body.gl_codes !== undefined) {
     if (!Array.isArray(body.gl_codes)) fail(400, 'GL codes must be a list');
     if (!can(user, 'pv') && c.gl_codes.some((g) => !body.gl_codes.map(String).includes(String(g)))) fail(403, 'Only payment voucher users can remove GL codes');
