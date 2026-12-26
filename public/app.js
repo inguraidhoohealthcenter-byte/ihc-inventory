@@ -1628,6 +1628,40 @@ async function fundEntryForm({ fund, direction, entry = null, staff = null }, on
   });
 }
 
+// Move money from one GL code to another (Petty cash or Budget). The fund's total does not change.
+async function transferForm(fund, onSaved, defDate = today()) {
+  const gls = await glList();
+  const m = modal(`Transfer between GL codes — ${FUND_NAME[fund]}`, html`<form class="form-grid">
+    <div><label>From GL code *</label><select name="from_gl">${glOptions(gls, '', fund === 'budget' ? 'General budget — no GL code' : 'General — no GL code', true)}</select></div>
+    <div><label>To GL code *</label><select name="to_gl">${glOptions(gls, '', fund === 'budget' ? 'General budget — no GL code' : 'General — no GL code', true)}</select></div>
+    <div><label>Date *</label><input name="date" type="date" required value="${defDate}"></div>
+    <div><label>Amount (MVR) *</label><input name="amount" type="number" step="0.01" min="0.01" required></div>
+    <div class="full"><label>Note</label><input name="note" maxlength="200" placeholder="e.g. Approved re-allocation"></div>
+    <div class="full muted small">${fund === 'budget' ? 'The amount is taken off the first GL code\'s budget and added to the second. The total budget stays the same.' : 'The amount moves from the first GL code to the second. The petty cash balance stays the same.'}</div>
+  </form>`, { foot: html`<button class="btn" data-a="c">Cancel</button><button class="btn primary" data-a="s">Transfer</button>` });
+  $('[data-a=c]', m.el).onclick = m.close;
+  $$('select', m.el).forEach(wireGlAdd);
+  $('[data-a=s]', m.el).onclick = (ev) => busy(ev.target, async () => {
+    const f = $('form', m.el); if (!f.reportValidity()) return;
+    const b = formData(f);
+    if (b.from_gl === b.to_gl) { toast('Choose two different GL codes', 'error'); return; }
+    await POST('/funds/transfers', { ...b, fund }); m.close(); toast(`Transferred ${fmtMoney(b.amount)}`, 'ok'); onSaved?.();
+  });
+}
+const glLabel = (code, name, fund) => (code ? `${code}${name ? ' — ' + name : ''}` : fund === 'budget' ? 'General budget' : 'General');
+const transfersHtml = (list, { fundCol = false } = {}) => list.length ? html`<div class="table-wrap"><table class="fin-tr"><thead><tr><th>Date</th>${fundCol ? html`<th>Fund</th>` : ''}<th>From GL code</th><th>To GL code</th><th>Note</th><th class="num">Amount</th><th></th></tr></thead><tbody>
+  ${list.map((t) => html`<tr><td>${fmtDate(t.date)}</td>${fundCol ? html`<td>${FUND_NAME[t.fund]}</td>` : ''}<td>${glLabel(t.from_gl, t.from_name, t.fund)}</td><td>${glLabel(t.to_gl, t.to_name, t.fund)}</td><td>${t.note || ''}${t.by ? html`<div class="muted small">by ${t.by}</div>` : ''}</td><td class="num"><b>${fmtNum(t.amount)}</b></td>
+    <td class="fin-acts">${fundCol ? '' : html`<button class="btn small" data-tr-del="${t.id}" title="Delete transfer">${icon('trash-2')}</button>`}</td></tr>`)}
+  </tbody><tfoot><tr><td colspan="${fundCol ? 5 : 4}"><b>Total moved</b></td><td class="num"><b>${fmtNum(money2(list.reduce((a, t) => a + t.amount, 0)))}</b></td><td></td></tr></tfoot></table></div>`
+  : html`<div class="panel-body muted">No transfers for these dates.</div>`;
+function wireTransferDel(view, list, reload) {
+  $$('[data-tr-del]', view).forEach((b) => b.onclick = async () => {
+    const t = list.find((x) => x.id === +b.dataset.trDel);
+    if (!(await confirmBox('Delete transfer', `Delete the transfer of ${fmtMoney(t.amount)} from ${glLabel(t.from_gl, '', t.fund)} to ${glLabel(t.to_gl, '', t.fund)}? The money goes back to ${glLabel(t.from_gl, '', t.fund)}.`, 'Delete'))) return;
+    try { await api('DELETE', '/funds/transfers/' + t.id); toast('Transfer deleted', 'ok'); reload(); } catch (e) { toast(e.message, 'error'); }
+  });
+}
+
 // The entries table used on each fund page and in the report
 const ledgerHtml = (d, { fundCol = false, balance = true } = {}) => d.entries.length ? html`<div class="table-wrap"><table class="fin-ledger"><thead><tr>
     <th>Date</th>${fundCol ? html`<th>Fund</th>` : ''}<th>Details</th><th>GL code</th><th>Voucher</th><th class="num">Money in</th><th class="num">Money out</th>${balance ? html`<th class="num">Balance</th>` : ''}</tr></thead><tbody>
@@ -1649,11 +1683,15 @@ const ledgerXlsx = (d, title, file, { fundCol = false } = {}) => downloadXLSX(fi
   { title, subtitle: `${fmtDate(d.from)} to ${fmtDate(d.to)} · Money in ${fmtMoney(d.money_in)} · Money out ${fmtMoney(d.money_out)} · Balance ${fmtMoney(d.closing)}`, sheet: 'Entries', totals: ['Money in', 'Money out'], text: ['GL code', 'Voucher'] });
 
 // Money in and out for each GL code, from a list of entries
-function glInOut(entries) {
+function glInOut(entries, transfers = []) {
   const by = new Map();
+  for (const t of transfers) for (const [k, side, nm] of [[t.from_gl || '', 'tOut', t.from_name], [t.to_gl || '', 'tIn', t.to_name]]) {
+    const o = by.get(k) || { gl: k, name: nm || '', in: 0, out: 0, tIn: 0, tOut: 0 };
+    o[side] = money2((o[side] || 0) + t.amount); by.set(k, o);
+  }
   for (const r of entries) {
     const k = r.gl_code || '';
-    const o = by.get(k) || { gl: k, name: r.gl_name || '', in: 0, out: 0 };
+    const o = by.get(k) || { gl: k, name: r.gl_name || '', in: 0, out: 0, tIn: 0, tOut: 0 };
     o[r.direction === 'in' ? 'in' : 'out'] = money2(o[r.direction === 'in' ? 'in' : 'out'] + r.amount);
     if (!o.name && r.gl_name) o.name = r.gl_name;
     by.set(k, o);
@@ -1663,12 +1701,12 @@ function glInOut(entries) {
 const money2 = (n) => Math.round(n * 100) / 100;
 const GLREP_LABELS = ['Petty cash in', 'Petty cash out', 'Budget in', 'Budget out', 'Staff fund in', 'Staff fund out'];
 const glInOutPanel = (rows, title, id, blank = 'General — no GL code') => html`<div class="panel"><div class="panel-head"><h2>${icon('landmark')} ${title}</h2><span class="spacer"></span><button class="btn small" id="${id}">${icon('file-spreadsheet')} Excel</button></div>
-  ${rows.length ? html`<div class="table-wrap"><table class="fin-glio"><thead><tr><th>GL code</th><th class="num">Money in</th><th class="num">Money out</th><th class="num">In − out</th></tr></thead><tbody>
-  ${rows.map((g) => html`<tr><td><b>${g.gl || blank}</b>${g.gl && g.name ? html`<div class="muted small">${g.name}</div>` : ''}</td><td class="num fin-in">${g.in ? fmtNum(g.in) : ''}</td><td class="num fin-out">${g.out ? fmtNum(g.out) : ''}</td><td class="num"><b class="${g.in - g.out < 0 ? 'fin-neg' : ''}">${fmtNum(money2(g.in - g.out))}</b></td></tr>`)}
-  </tbody><tfoot><tr><td><b>Total</b></td><td class="num"><b>${fmtNum(money2(rows.reduce((a, g) => a + g.in, 0)))}</b></td><td class="num"><b>${fmtNum(money2(rows.reduce((a, g) => a + g.out, 0)))}</b></td><td class="num"><b>${fmtNum(money2(rows.reduce((a, g) => a + g.in - g.out, 0)))}</b></td></tr></tfoot></table></div>`
+  ${rows.length ? html`<div class="table-wrap"><table class="fin-glio"><thead><tr><th>GL code</th><th class="num">Money in</th><th class="num">Money out</th><th class="num">Transferred</th><th class="num">Balance</th></tr></thead><tbody>
+  ${rows.map((g) => { const tr = money2((g.tIn || 0) - (g.tOut || 0)), bal = money2(g.in - g.out + tr); return html`<tr><td><b>${g.gl || blank}</b>${g.gl && g.name ? html`<div class="muted small">${g.name}</div>` : ''}</td><td class="num fin-in">${g.in ? fmtNum(g.in) : ''}</td><td class="num fin-out">${g.out ? fmtNum(g.out) : ''}</td><td class="num">${tr ? (tr > 0 ? '+' : '') + fmtNum(tr) : ''}</td><td class="num"><b class="${bal < 0 ? 'fin-neg' : ''}">${fmtNum(bal)}</b></td></tr>`; })}
+  </tbody><tfoot><tr><td><b>Total</b></td><td class="num"><b>${fmtNum(money2(rows.reduce((a, g) => a + g.in, 0)))}</b></td><td class="num"><b>${fmtNum(money2(rows.reduce((a, g) => a + g.out, 0)))}</b></td><td class="num"></td><td class="num"><b>${fmtNum(money2(rows.reduce((a, g) => a + g.in - g.out, 0)))}</b></td></tr></tfoot></table></div>`
   : html`<div class="panel-body muted">No entries for these dates.</div>`}</div>`;
-const glInOutXlsx = (rows, title, sub, file, blank = 'General — no GL code') => downloadXLSX(file, ['GL code', 'GL name', 'Money in', 'Money out', 'In − out'],
-  rows.map((g) => [g.gl || blank, g.name || '', g.in, g.out, money2(g.in - g.out)]), { title, subtitle: sub, sheet: 'By GL code', totals: ['Money in', 'Money out', 'In − out'], text: ['GL code'] });
+const glInOutXlsx = (rows, title, sub, file, blank = 'General — no GL code') => downloadXLSX(file, ['GL code', 'GL name', 'Money in', 'Money out', 'Transferred in', 'Transferred out', 'Balance'],
+  rows.map((g) => [g.gl || blank, g.name || '', g.in, g.out, g.tIn || 0, g.tOut || 0, money2(g.in - g.out + (g.tIn || 0) - (g.tOut || 0))]), { title, subtitle: sub, sheet: 'By GL code', totals: ['Money in', 'Money out', 'Transferred in', 'Transferred out', 'Balance'], text: ['GL code'] });
 
 // Count vouchers saved before the funds existed (only when the person asks)
 const uncountedNote = (list) => list?.length ? html`<div class="panel fin-note"><div class="panel-body">${icon('info')} <span><b>${list.length} saved voucher${list.length === 1 ? ' is' : 's are'} not counted in the funds yet</b> (saved before the funds were added): ${list.slice(0, 6).map((x) => x.pv_no).join(', ')}${list.length > 6 ? '…' : ''}.</span><button class="btn small" id="finCount">Choose which to count</button></div></div>` : '';
@@ -1689,7 +1727,7 @@ const yearStart = () => today().slice(0, 4) + '-01-01';
 // View-only access to a fund: take away the buttons that change it (the server checks too)
 function finReadOnly(view, perm) {
   if (can(perm)) return;
-  $$('[data-io], #budAdd, #budGl, [data-gl-edit], #sfAll, #sfSave, #sfMonthly, #finLow', view).forEach((x) => x.remove());
+  $$('[data-io], #budAdd, #budTr, #pcTr, [data-tr-del], [data-gl-edit], #sfAll, #sfSave, #sfMonthly, #finLow', view).forEach((x) => x.remove());
   if (!['pv', 'petty_edit', 'budget_edit', 'stafffund_edit'].some(can)) $('#finCount', view)?.remove();
   $$('.sf-amt, #sfDate', view).forEach((x) => { x.disabled = true; });
   $$('tr[data-entry]', view).forEach((tr) => { tr.onclick = null; tr.classList.remove('clickable'); });
@@ -1709,8 +1747,9 @@ async function fundPage(view, query, fund) {
 PAGES.petty = async (view, { query }) => {
   const r = await fundPage(view, query, 'petty'); if (!r) return;
   const { d, sum, from, to, bal, low } = r;
+  const trs = (await GET(`/funds/transfers?fund=petty&from=${from}&to=${to}`)).transfers;
   view.innerHTML = html`<div class="page-head"><div><h1>Petty cash</h1><div class="muted small">Money received and spent. Petty Cash payment vouchers are taken off automatically.</div></div><span class="spacer"></span>
-      <button class="btn" data-io="out">${icon('arrow-up-from-line')} Money out</button><button class="btn primary" data-io="in">${icon('arrow-down-to-line')} Money in</button></div>
+      <button class="btn" id="pcTr">${icon('arrow-left-right')} Transfer</button><button class="btn" data-io="out">${icon('arrow-up-from-line')} Money out</button><button class="btn primary" data-io="in">${icon('arrow-down-to-line')} Money in</button></div>
     <div class="fin-cards">
       <div class="fin-card big ${bal < 0 || low ? 'warn' : ''}"><span>Balance now</span><b>${fmtMoney(bal)}</b>${low ? html`<small>${icon('triangle-alert')} Below ${fmtMoney(sum.config.petty_low)}</small>` : bal < 0 ? html`<small>Spent more than received</small>` : html`<small>Received ${fmtMoney(sum.petty.money_in)} · spent ${fmtMoney(sum.petty.money_out)} in total</small>`}</div>
       <div class="fin-card"><span>In, ${fmtDate(from)} – ${fmtDate(to)}</span><b class="fin-in">${fmtMoney(d.money_in)}</b></div>
@@ -1720,10 +1759,13 @@ PAGES.petty = async (view, { query }) => {
     <div class="panel"><div class="panel-head"><h2>${icon('history')} Entries</h2><span class="spacer"></span>${finDates(from, to)}
       <button class="btn small" id="finXls">${icon('file-spreadsheet')} Excel</button><button class="btn small" id="finLow" title="Warn when the balance is low">${icon('bell')} Low balance alert</button></div>
       ${ledgerHtml(d)}</div>
-    ${glInOutPanel(glInOut(d.entries), `By GL code, ${fmtDate(from)} – ${fmtDate(to)}`, 'pcGlXls')}`.s;
+    ${glInOutPanel(glInOut(d.entries, trs), `By GL code, ${fmtDate(from)} – ${fmtDate(to)}`, 'pcGlXls')}
+    <div class="panel"><div class="panel-head"><h2>${icon('arrow-left-right')} Transfers between GL codes</h2></div>${transfersHtml(trs)}</div>`.s;
   cardify(view);
   wireFund(view, 'petty', d, from, to, () => route());
-  $('#pcGlXls', view).onclick = () => glInOutXlsx(glInOut(d.entries), 'Petty cash — money in and out by GL code', `${fmtDate(from)} to ${fmtDate(to)}`, `ihc-petty-by-gl-${from}-to-${to}.xlsx`);
+  $('#pcTr', view).onclick = () => transferForm('petty', () => route());
+  wireTransferDel(view, trs, () => route());
+  $('#pcGlXls', view).onclick = () => glInOutXlsx(glInOut(d.entries, trs), 'Petty cash — money in and out by GL code', `${fmtDate(from)} to ${fmtDate(to)}`, `ihc-petty-by-gl-${from}-to-${to}.xlsx`);
   wireUncounted(view, sum.uncounted.filter((x) => /petty/i.test(x.type)), () => route());
   $('#finLow', view).onclick = async () => {
     const m = modal('Low balance alert', html`<form class="form-grid"><div class="full"><label>Warn when petty cash is below (MVR)</label><input name="petty_low" type="number" min="0" step="0.01" value="${sum.config.petty_low || ''}" placeholder="e.g. 1000"></div></form>`,
@@ -1745,14 +1787,14 @@ function wireFund(view, fund, d, from, to, reload, staff = null) {
 PAGES.budget = async (view, { query }) => {
   const year = +(query.get('year') || thisYear());
   let b, gls, sum;
-  let ent;
-  try { [b, gls, sum, ent] = await Promise.all([GET('/funds/budget?year=' + year), glList(), GET('/funds/summary?year=' + year), GET(`/funds/entries?fund=budget&from=${year}-01-01&to=${year}-12-31`)]); }
+  let ent, trs;
+  try { [b, gls, sum, ent, trs] = await Promise.all([GET('/funds/budget?year=' + year), glList(), GET('/funds/summary?year=' + year), GET(`/funds/entries?fund=budget&from=${year}-01-01&to=${year}-12-31`), GET(`/funds/transfers?fund=budget&from=${year}-01-01&to=${year}-12-31`).then((x) => x.transfers)]); }
   catch (e) { if (finSetupMissing(e)) { view.innerHTML = html`<div class="page-head"><h1>Budget</h1></div>${finSetupNote()}`.s; return; } throw e; }
-  const pct = (r) => (r.allocated > 0 ? Math.round((r.spent / r.allocated) * 100) : r.spent > 0 ? 100 : 0);
+  const pct = (r) => ((r.available ?? r.allocated) > 0 ? Math.round((r.spent / (r.available ?? r.allocated)) * 100) : r.spent > 0 ? 100 : 0);
   const years = [...new Set([thisYear() - 2, thisYear() - 1, thisYear(), thisYear() + 1, year])].sort();
   view.innerHTML = html`<div class="page-head"><div><h1>Budget ${year}</h1><div class="muted small">Set a general budget, a budget for each GL code, or both. Budget payment vouchers are taken off automatically.</div></div><span class="spacer"></span>
       <select id="budYear" style="width:auto">${years.map((y) => html`<option ${y === year ? raw('selected') : ''}>${y}</option>`)}</select>
-      <button class="btn" id="budGl">${icon('plus')} Add GL code</button><button class="btn" data-io="out">${icon('arrow-up-from-line')} Money out</button><button class="btn primary" id="budAdd">${icon('plus')} Set budget</button></div>
+      <button class="btn" id="budTr">${icon('arrow-left-right')} Transfer</button><button class="btn" data-io="out">${icon('arrow-up-from-line')} Money out</button><button class="btn primary" id="budAdd">${icon('plus')} Set budget</button></div>
     <div class="fin-cards">
       <div class="fin-card"><span>Budget ${year}</span><b>${fmtMoney(b.allocated)}</b></div>
       <div class="fin-card"><span>Spent</span><b class="fin-out">${fmtMoney(b.spent)}</b><small>${b.allocated ? Math.round((b.spent / b.allocated) * 100) + '% used' : ''}</small></div>
@@ -1760,14 +1802,15 @@ PAGES.budget = async (view, { query }) => {
     </div>
     ${uncountedNote(sum.uncounted.filter((x) => /budget/i.test(x.type)))}
     <div class="panel"><div class="panel-head"><h2>${icon('landmark')} By GL code</h2><span class="spacer"></span><button class="btn small" id="budXls">${icon('file-spreadsheet')} Excel</button></div>
-      ${b.rows.length ? html`<div class="table-wrap"><table class="fin-budget"><thead><tr><th>GL code</th><th class="num">Budget (money in)</th><th class="num">Spent (money out)</th><th class="num">Remaining</th><th style="width:22%">Used</th><th></th></tr></thead><tbody>
+      ${b.rows.length ? html`<div class="table-wrap"><table class="fin-budget"><thead><tr><th>GL code</th><th class="num">Budget (money in)</th><th class="num">Transferred</th><th class="num">Spent (money out)</th><th class="num">Remaining</th><th style="width:20%">Used</th><th></th></tr></thead><tbody>
       ${b.rows.map((r) => html`<tr class="${r.under_general ? 'fin-sub' : ''}"><td><b>${r.gl_code || 'General'}</b><div class="muted small">${r.name}${r.note ? ' · ' + r.note : ''}</div></td>
-        <td class="num">${r.has_budget ? fmtNum(r.allocated) : '—'}</td><td class="num">${fmtNum(r.spent)}${r.vouchers ? html`<div class="muted small">${r.vouchers} PV${r.vouchers === 1 ? '' : 's'}</div>` : ''}${r.gl_code === '' && r.own_spent !== undefined && r.spent !== r.own_spent ? html`<div class="muted small">incl. GL codes without own budget</div>` : ''}</td>
+        <td class="num">${r.has_budget && r.allocated ? fmtNum(r.allocated) : '—'}</td><td class="num">${r.transfer ? (r.transfer > 0 ? '+' : '') + fmtNum(r.transfer) : ''}</td><td class="num">${fmtNum(r.spent)}${r.vouchers ? html`<div class="muted small">${r.vouchers} PV${r.vouchers === 1 ? '' : 's'}</div>` : ''}${r.gl_code === '' && r.own_spent !== undefined && r.spent !== r.own_spent ? html`<div class="muted small">incl. GL codes without own budget</div>` : ''}</td>
         <td class="num">${r.under_general ? html`<span class="muted">—</span>` : html`<b class="${r.remaining < 0 ? 'fin-neg' : ''}">${fmtNum(r.remaining)}</b>`}</td>
-        <td>${r.under_general ? html`<span class="small muted">Paid from general budget</span>` : html`<div class="fin-bar ${pct(r) >= 100 ? 'over' : pct(r) >= 80 ? 'near' : ''}"><i style="width:${Math.min(100, pct(r))}%"></i></div><span class="small muted">${r.allocated ? pct(r) + '%' : r.spent ? 'No budget set' : ''}</span>`}</td>
+        <td>${r.under_general ? html`<span class="small muted">Paid from general budget</span>` : html`<div class="fin-bar ${pct(r) >= 100 ? 'over' : pct(r) >= 80 ? 'near' : ''}"><i style="width:${Math.min(100, pct(r))}%"></i></div><span class="small muted">${(r.available ?? r.allocated) > 0 ? pct(r) + '%' : r.spent ? 'No budget set' : ''}</span>`}</td>
         <td class="fin-acts"><button class="btn small" data-gl-edit="${r.gl_code}" title="${r.has_budget ? 'Change budget' : 'Set budget'}">${icon('pencil')}</button><button class="btn small" data-gl-view="${r.gl_code}" title="Vouchers">${icon('eye')}</button></td></tr>`)}
-      </tbody><tfoot><tr><td><b>Total</b></td><td class="num"><b>${fmtNum(b.allocated)}</b></td><td class="num"><b>${fmtNum(b.spent)}</b></td><td class="num"><b>${fmtNum(b.remaining)}</b></td><td colspan="2"></td></tr></tfoot></table></div>`
+      </tbody><tfoot><tr><td><b>Total</b></td><td class="num"><b>${fmtNum(b.allocated)}</b></td><td></td><td class="num"><b>${fmtNum(b.spent)}</b></td><td class="num"><b>${fmtNum(b.remaining)}</b></td><td colspan="2"></td></tr></tfoot></table></div>`
       : html`<div class="panel-body muted">No budget set for ${year} yet. Press <b>Set budget</b> to add a general budget or an amount for each GL code.</div>`}</div>
+    <div class="panel"><div class="panel-head"><h2>${icon('arrow-left-right')} Transfers between GL codes ${year}</h2></div>${transfersHtml(trs)}</div>
     <div class="panel"><div class="panel-head"><h2>${icon('history')} Money out ${year}</h2><span class="muted small">Budget vouchers and payments entered by hand</span><span class="spacer"></span><button class="btn small" id="budEntXls">${icon('file-spreadsheet')} Excel</button></div>
       ${ledgerHtml(ent, { balance: false })}</div>`.s;
   cardify(view);
@@ -1798,7 +1841,8 @@ PAGES.budget = async (view, { query }) => {
     });
   };
   $('#budAdd', view).onclick = () => edit(null);
-  $('#budGl', view).onclick = async () => { const code = await addGlCode(); if (code) edit(code); };
+  $('#budTr', view).onclick = () => transferForm('budget', () => route(), String(year) === today().slice(0, 4) ? today() : `${year}-12-31`);
+  wireTransferDel(view, trs, () => route());
   $$('[data-gl-edit]', view).forEach((x) => x.onclick = () => edit(x.dataset.glEdit));
   $$('[data-gl-view]', view).forEach((x) => x.onclick = async () => {
     const g = x.dataset.glView, r = b.rows.find((y) => y.gl_code === g);
@@ -1808,9 +1852,9 @@ PAGES.budget = async (view, { query }) => {
     cardify(m.el);
   });
   wireUncounted(view, sum.uncounted.filter((x) => /budget/i.test(x.type)), () => route());
-  $('#budXls', view).onclick = () => downloadXLSX(`ihc-budget-${year}.xlsx`, ['GL code', 'GL name', 'Budget', 'Spent', 'Remaining', 'Used %', 'Vouchers', 'Note'],
-    b.rows.map((r) => [r.gl_code || 'General', r.name, r.has_budget ? r.allocated : '', r.spent, r.under_general ? '' : r.remaining, r.allocated ? Math.round((r.spent / r.allocated) * 1000) / 10 : '', r.vouchers, r.note]),
-    { title: `Budget ${year} — by GL code`, subtitle: `Budget ${fmtMoney(b.allocated)} · spent ${fmtMoney(b.spent)} · remaining ${fmtMoney(b.remaining)}`, sheet: `Budget ${year}`, totals: ['Budget', 'Spent', 'Remaining', 'Vouchers'], text: ['GL code'] });
+  $('#budXls', view).onclick = () => downloadXLSX(`ihc-budget-${year}.xlsx`, ['GL code', 'GL name', 'Budget', 'Transferred', 'Spent', 'Remaining', 'Used %', 'Vouchers', 'Note'],
+    b.rows.map((r) => [r.gl_code || 'General', r.name, r.has_budget ? r.allocated : '', r.transfer || '', r.spent, r.under_general ? '' : r.remaining, (r.available ?? r.allocated) > 0 ? Math.round((r.spent / (r.available ?? r.allocated)) * 1000) / 10 : '', r.vouchers, r.note]),
+    { title: `Budget ${year} — by GL code`, subtitle: `Budget ${fmtMoney(b.allocated)} · spent ${fmtMoney(b.spent)} · remaining ${fmtMoney(b.remaining)}`, sheet: `Budget ${year}`, totals: ['Budget', 'Transferred', 'Spent', 'Remaining', 'Vouchers'], text: ['GL code'] });
   finReadOnly(view, 'budget_edit');
 };
 
@@ -1870,15 +1914,16 @@ PAGES.stafffund = async (view, { query }) => {
 
 PAGES.finreport = async (view, { query }) => {
   const from = query.get('from') || yearStart(), to = query.get('to') || today();
-  let all, sp, st, bud;
+  let all, sp, st, bud, trs;
   try {
-    [all, sp, st, bud] = await Promise.all([GET(`/funds/entries?from=${from}&to=${to}`), GET(`/funds/entries?fund=petty&from=${from}&to=${to}`),
-      GET(`/funds/entries?fund=staff&from=${from}&to=${to}`), GET('/funds/budget?year=' + to.slice(0, 4))]);
+    [all, sp, st, bud, trs] = await Promise.all([GET(`/funds/entries?from=${from}&to=${to}`), GET(`/funds/entries?fund=petty&from=${from}&to=${to}`),
+      GET(`/funds/entries?fund=staff&from=${from}&to=${to}`), GET('/funds/budget?year=' + to.slice(0, 4)), GET(`/funds/transfers?from=${from}&to=${to}`).then((x) => x.transfers)]);
   } catch (e) { if (finSetupMissing(e)) { view.innerHTML = html`<div class="page-head"><h1>Finance report</h1></div>${finSetupNote()}`.s; return; } throw e; }
   const budOut = all.entries.filter((r) => r.fund === 'budget' && r.direction === 'out').reduce((a, r) => a + r.amount, 0);
   // money in and out by GL code across the funds (budget money in = the budget set for the year)
   const byGl = new Map();
-  const glRow = (k, name) => byGl.get(k) || byGl.set(k, { gl: k, name: name || '', pIn: 0, pOut: 0, bIn: 0, bOut: 0, sIn: 0, sOut: 0 }).get(k);
+  const glRow = (k, name) => byGl.get(k) || byGl.set(k, { gl: k, name: name || '', pIn: 0, pOut: 0, bIn: 0, bOut: 0, sIn: 0, sOut: 0, tr: 0 }).get(k);
+  for (const t of trs) { const a = glRow(t.from_gl || '', t.from_name), z = glRow(t.to_gl || '', t.to_name); a.tr = money2(a.tr - t.amount); z.tr = money2(z.tr + t.amount); }
   for (const r of all.entries) {
     const o = glRow(r.gl_code || '', r.gl_name);
     if (!o.name && r.gl_name) o.name = r.gl_name;
@@ -1901,12 +1946,14 @@ PAGES.finreport = async (view, { query }) => {
       <tr><td><b>Budget ${to.slice(0, 4)}</b><div class="muted small">Budget ${fmtMoney(bud.allocated)} for the year</div></td><td class="num">—</td><td class="num">—</td><td class="num fin-out">${fmtNum(budOut)}</td><td class="num"><b>${fmtNum(bud.remaining)}</b><div class="muted small">remaining for the year</div></td></tr>
     </tbody></table></div></div>
     <div class="panel"><div class="panel-head"><h2>${icon('chart-column')} Money in and out by GL code</h2><span class="muted small">Budget money in is the budget set for ${to.slice(0, 4)}</span></div>${gl.length ? html`<div class="table-wrap"><table class="fin-glrep"><thead>
-      <tr><th rowspan="2">GL code</th><th colspan="2" class="c">Petty cash</th><th colspan="2" class="c">Budget</th><th colspan="2" class="c">Staff fund</th><th colspan="2" class="c">Total</th></tr>
+      <tr><th rowspan="2">GL code</th><th colspan="2" class="c">Petty cash</th><th colspan="2" class="c">Budget</th><th colspan="2" class="c">Staff fund</th><th rowspan="2" class="num">Transferred</th><th colspan="2" class="c">Total</th></tr>
       <tr><th class="num">In</th><th class="num">Out</th><th class="num">In</th><th class="num">Out</th><th class="num">In</th><th class="num">Out</th><th class="num">In</th><th class="num">Out</th></tr></thead><tbody>
       ${gl.map((g) => html`<tr><td><b>${g.gl || 'General — no GL code'}</b>${g.gl && g.name ? html`<div class="muted small">${g.name}</div>` : ''}</td>
         ${[g.pIn, g.pOut, g.bIn, g.bOut, g.sIn, g.sOut].map((v, i) => html`<td class="num ${i % 2 ? 'fin-out' : 'fin-in'}" data-label="${GLREP_LABELS[i]}">${v ? fmtNum(v) : ''}</td>`)}
+        <td class="num" data-label="Transferred">${g.tr ? (g.tr > 0 ? '+' : '') + fmtNum(g.tr) : ''}</td>
         <td class="num" data-label="Total in"><b>${fmtNum(glIn(g))}</b></td><td class="num" data-label="Total out"><b>${fmtNum(glOut(g))}</b></td></tr>`)}
-      </tbody><tfoot><tr><td data-label=""><b>Total</b></td>${['pIn', 'pOut', 'bIn', 'bOut', 'sIn', 'sOut', glIn, glOut].map((k, i) => html`<td class="num" data-label="${[...GLREP_LABELS, 'Total in', 'Total out'][i]}"><b>${fmtNum(sumOf(k))}</b></td>`)}</tr></tfoot></table></div>` : html`<div class="panel-body muted">No entries in these dates.</div>`}</div>
+      </tbody><tfoot><tr><td data-label=""><b>Total</b></td>${['pIn', 'pOut', 'bIn', 'bOut', 'sIn', 'sOut', 'tr', glIn, glOut].map((k, i) => html`<td class="num" data-label="${[...GLREP_LABELS, 'Transferred', 'Total in', 'Total out'][i]}"><b>${k === 'tr' ? '' : fmtNum(sumOf(k))}</b></td>`)}</tr></tfoot></table></div>` : html`<div class="panel-body muted">No entries in these dates.</div>`}</div>
+    <div class="panel"><div class="panel-head"><h2>${icon('arrow-left-right')} Transfers between GL codes (${trs.length})</h2></div>${transfersHtml(trs, { fundCol: true })}</div>
     <div class="panel"><div class="panel-head"><h2>${icon('receipt')} Payment vouchers (${pvs.length})</h2></div>${pvs.length ? html`<div class="table-wrap"><table><thead><tr><th>PV number</th><th>Date</th><th>Fund</th><th>Details</th><th>GL code</th><th class="num">Amount (MVR)</th></tr></thead><tbody>
       ${pvs.map((p) => html`<tr><td><a href="#/pv?open=${encodeURIComponent(p.pv_no)}">${p.pv_no}</a></td><td>${fmtDate(p.date)}</td><td>${FUND_NAME[p.fund]}</td><td>${p.details}</td><td>${p.gls.join(', ')}</td><td class="num">${fmtNum(p.amount)}</td></tr>`)}
       </tbody><tfoot><tr><td colspan="5"><b>Total</b></td><td class="num"><b>${fmtNum(pvs.reduce((a, p) => a + p.amount, 0))}</b></td></tr></tfoot></table></div>` : html`<div class="panel-body muted">No payment vouchers in these dates.</div>`}</div>
@@ -1917,8 +1964,8 @@ PAGES.finreport = async (view, { query }) => {
   $('[data-x=sum]', view).onclick = () => downloadXLSX(`ihc-finance-summary-${from}-to-${to}.xlsx`, ['Fund', 'Opening', 'Money in', 'Money out', 'Closing'],
     [['Petty cash', sp.opening, sp.money_in, sp.money_out, sp.closing], ['Staff fund', st.opening, st.money_in, st.money_out, st.closing], [`Budget ${to.slice(0, 4)} (closing = remaining for the year)`, '', '', budOut, bud.remaining]],
     { title: 'Finance report — summary', subtitle: sub, sheet: 'Summary' });
-  $('[data-x=gl]', view).onclick = () => downloadXLSX(`ihc-finance-by-gl-${from}-to-${to}.xlsx`, ['GL code', 'GL name', 'Petty cash in', 'Petty cash out', `Budget in (set for ${to.slice(0, 4)})`, 'Budget out', 'Staff fund in', 'Staff fund out', 'Total in', 'Total out'],
-    gl.map((g) => [g.gl || 'General — no GL code', g.name, g.pIn, g.pOut, g.bIn, g.bOut, g.sIn, g.sOut, glIn(g), glOut(g)]),
+  $('[data-x=gl]', view).onclick = () => downloadXLSX(`ihc-finance-by-gl-${from}-to-${to}.xlsx`, ['GL code', 'GL name', 'Petty cash in', 'Petty cash out', `Budget in (set for ${to.slice(0, 4)})`, 'Budget out', 'Staff fund in', 'Staff fund out', 'Transferred', 'Total in', 'Total out'],
+    gl.map((g) => [g.gl || 'General — no GL code', g.name, g.pIn, g.pOut, g.bIn, g.bOut, g.sIn, g.sOut, g.tr, glIn(g), glOut(g)]),
     { title: 'Money in and out by GL code', subtitle: sub, sheet: 'By GL code', totals: ['Petty cash in', 'Petty cash out', `Budget in (set for ${to.slice(0, 4)})`, 'Budget out', 'Staff fund in', 'Staff fund out', 'Total in', 'Total out'], text: ['GL code'] });
   $('[data-x=all]', view).onclick = () => ledgerXlsx(all, 'Finance — all entries', `ihc-finance-entries-${from}-to-${to}.xlsx`, { fundCol: true });
 };

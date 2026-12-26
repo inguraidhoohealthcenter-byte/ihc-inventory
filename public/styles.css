@@ -816,7 +816,7 @@ a.list-row:hover { background: var(--hover); text-decoration: none; }
   .page-head { gap: 10px; margin-bottom: 14px; }
   .ph-ico { width: 40px; height: 40px; border-radius: 12px; }
   .page-head > .spacer { display: none; }
-  .page-head > .ph-ico + div { flex: 1; }
+  .page-head > .ph-ico + div { flex: 1 1 calc(100% - 64px); }
   .page-head > .btn-row, .page-head > div:last-child.btn-row { width: 100%; }
   .page-head .btn-row .btn { flex: 1 1 auto; }
   .btn { height: 44px; }
