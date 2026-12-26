@@ -674,20 +674,35 @@ const balanceOf = async (fund, upTo = null) => {
   return { balance: money(r.b), money_in: money(r.i), money_out: money(r.o) };
 };
 const glNames = async () => Object.fromEntries(((await pvConfig()).gl_codes || []).filter((g) => g && typeof g === 'object').map((g) => [g.code, g.name || '']));
+// Transfers of money between GL codes (Petty cash or Budget). Kept in settings ('fund_transfers'), so no
+// database change. They move money from one GL code to another; the fund's total does not change.
+async function fundTransfers() {
+  try { const v = JSON.parse((await q1(`select value from settings where key = 'fund_transfers'`))?.value || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+const saveTransfers = (list) => q(`insert into settings(key, value) values ('fund_transfers', $1) on conflict (key) do update set value = excluded.value`, [JSON.stringify(list)]);
+const transfersIn = (list, fund, from, to) => list.filter((t) => t.fund === fund && (!from || t.date >= from) && (!to || t.date <= to));
 async function budgetFor(year) {
   const alloc = await q(`select gl_code, amount::float as amount, note from budget_allocations where year = $1`, [year]);
+  const moves = transfersIn(await fundTransfers(), 'budget', `${year}-01-01`, `${year}-12-31`);
   const spent = await q(`select gl_code, sum(amount)::float as spent, count(distinct pv_no)::int as vouchers from fund_entries
     where fund = 'budget' and direction = 'out' and extract(year from entry_date) = $1 group by gl_code`, [year]);
   const names = await glNames(), by = new Map();
   for (const a of alloc) by.set(a.gl_code || '', { gl_code: a.gl_code || '', allocated: money(a.amount), has_budget: true, note: a.note || '', spent: 0, vouchers: 0 });
   for (const x of spent) { const k = x.gl_code || ''; const o = by.get(k) || { gl_code: k, allocated: 0, has_budget: false, note: '', spent: 0, vouchers: 0 }; o.spent = money(x.spent); o.vouchers = x.vouchers; by.set(k, o); }
+  // money moved between GL codes: a GL code that receives a transfer has a budget of its own
+  for (const t of moves) for (const [k, sign] of [[t.from_gl || '', -1], [t.to_gl || '', 1]]) {
+    const o = by.get(k) || { gl_code: k, allocated: 0, has_budget: false, note: '', spent: 0, vouchers: 0 };
+    o.transfer = money((o.transfer || 0) + sign * t.amount);
+    if (sign > 0) o.has_budget = true;
+    by.set(k, o);
+  }
   // A general budget (no GL code) also pays for GL codes that have no budget of their own
   const general = by.get('');
   if (general && general.has_budget) {
     general.own_spent = general.spent;
     for (const o of by.values()) if (o !== general && !o.has_budget) { o.under_general = true; general.spent = money(general.spent + o.spent); }
   }
-  const rows = [...by.values()].map((o) => ({ ...o, name: o.gl_code ? names[o.gl_code] || '' : 'General budget (no GL code)', remaining: o.under_general ? 0 : money(o.allocated - o.spent) }))
+  const rows = [...by.values()].map((o) => ({ ...o, transfer: o.transfer || 0, available: money(o.allocated + (o.transfer || 0)), name: o.gl_code ? names[o.gl_code] || '' : 'General budget (no GL code)', remaining: o.under_general ? 0 : money(o.allocated + (o.transfer || 0) - o.spent) }))
     .sort((a, b) => (a.gl_code === '' ? -1 : b.gl_code === '' ? 1 : String(a.gl_code).localeCompare(String(b.gl_code))));
   const allocated = money(alloc.reduce((a, r) => a + r.amount, 0)), total = money(spent.reduce((a, r) => a + r.spent, 0));
   return { year, rows, allocated, spent: total, remaining: money(allocated - total) };
@@ -795,6 +810,36 @@ route('GET', '/funds/budget', async ({ user, url }) => {
   needPerm(user, ['budget_view', 'fin_report']);
   await needFunds();
   return budgetFor(+url.searchParams.get('year') || new Date().getFullYear());
+});
+// Transfers between GL codes
+route('GET', '/funds/transfers', async ({ user, url }) => {
+  const fund = url.searchParams.get('fund') || '';
+  needPerm(user, fund === 'petty' ? ['petty_view', 'fin_report'] : fund === 'budget' ? ['budget_view', 'fin_report'] : 'fin_report');
+  const names = await glNames();
+  const list = (await fundTransfers()).filter((t) => !fund || t.fund === fund)
+    .filter((t) => (!url.searchParams.get('from') || t.date >= url.searchParams.get('from')) && (!url.searchParams.get('to') || t.date <= url.searchParams.get('to')));
+  return { transfers: list.sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id).map((t) => ({ ...t, from_name: names[t.from_gl] || '', to_name: names[t.to_gl] || '' })) };
+});
+route('POST', '/funds/transfers', async ({ user, body }) => {
+  const fund = body.fund;
+  if (!['petty', 'budget'].includes(fund)) fail(400, 'Choose Petty cash or Budget');
+  needPerm(user, FUND_EDIT[fund]);
+  const from_gl = str(body.from_gl, 20) || '', to_gl = str(body.to_gl, 20) || '', amount = money(body.amount);
+  for (const g of [from_gl, to_gl]) if (g && !/^\d{3,12}$/.test(g)) fail(400, 'GL code should be numbers only');
+  if (from_gl === to_gl) fail(400, 'Choose two different GL codes');
+  if (!(amount > 0)) fail(400, 'Enter an amount above 0');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(body.date || '')) fail(400, 'Enter a date');
+  const list = await fundTransfers();
+  const t = { id: list.reduce((m, x) => Math.max(m, x.id || 0), 0) + 1, fund, date: body.date, from_gl, to_gl, amount, note: str(body.note, 200) || '', by: user.full_name || user.username, at: new Date().toISOString() };
+  list.push(t); await saveTransfers(list);
+  return t;
+});
+route('DELETE', '/funds/transfers/:id', async ({ user, params }) => {
+  const list = await fundTransfers();
+  const t = list.find((x) => x.id === +params.id) ?? fail(404, 'Transfer not found');
+  needPerm(user, FUND_EDIT[t.fund]);
+  await saveTransfers(list.filter((x) => x !== t));
+  return { ok: true };
 });
 route('PUT', '/funds/budget', async ({ user, body }) => {
   needPerm(user, 'budget_edit');
